@@ -1,0 +1,147 @@
+-- ============================================================
+-- Booking Que — Supabase Database Schema
+-- สำหรับร้าน "อาร์ม กางโหรา" (@383dcsur)
+-- วิธีใช้: คัดลอกทั้งหมดไปวางใน Supabase SQL Editor แล้วกด Run
+-- ============================================================
+
+-- Enable UUID generation
+create extension if not exists "pgcrypto";
+
+-- 1. ตารางแพ็กเกจบริการ (Packages)
+create table if not exists public.packages (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  description text default '',
+  duration_minutes integer not null default 60 check (duration_minutes > 0),
+  price numeric(10, 2) not null default 0 check (price >= 0),
+  is_active boolean not null default true,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+-- 2. ตารางเวลาทำการรายสัปดาห์ (Business Hours)
+-- day_of_week: 0 = อาทิตย์, 1 = จันทร์, ..., 6 = เสาร์
+create table if not exists public.business_hours (
+  id serial primary key,
+  day_of_week smallint not null unique check (day_of_week between 0 and 6),
+  is_open boolean not null default true,
+  open_time time not null default '10:00:00',
+  close_time time not null default '20:00:00',
+  slot_interval_minutes integer not null default 60 check (slot_interval_minutes >= 15)
+);
+
+-- 3. ตารางวันหยุดพิเศษ (Blocked Dates)
+create table if not exists public.blocked_dates (
+  id uuid primary key default gen_random_uuid(),
+  blocked_date date not null unique,
+  reason text default 'วันหยุดร้าน',
+  created_at timestamptz not null default now()
+);
+
+-- 4. ตารางการจองคิว (Bookings)
+create table if not exists public.bookings (
+  id uuid primary key default gen_random_uuid(),
+  booking_code text not null unique,
+  package_id uuid not null references public.packages(id) on delete restrict,
+  booking_date date not null,
+  start_time time not null,
+  end_time time not null,
+  customer_name text not null,
+  customer_phone text not null,
+  customer_note text default '',
+  line_user_id text not null,
+  line_display_name text default '',
+  line_picture_url text default '',
+  total_price numeric(10, 2) not null default 0,
+  status text not null default 'pending_payment'
+    check (status in ('pending_payment', 'awaiting_verification', 'confirmed', 'cancelled', 'expired')),
+  payment_method text not null default 'promptpay_slip',
+  slip_url text default '',
+  hold_expires_at timestamptz,
+  paid_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Index เพื่อค้นหาคิวตามวันที่และลูกค้าได้เร็ว
+create index if not exists idx_bookings_date_status on public.bookings (booking_date, status);
+create index if not exists idx_bookings_line_user on public.bookings (line_user_id, created_at desc);
+
+-- ป้องกันการจองชนกันในวันและเวลาเดียวกัน (เฉพาะคิวที่ยัง Active)
+create unique index if not exists uniq_active_booking_slot
+  on public.bookings (booking_date, start_time)
+  where status in ('pending_payment', 'awaiting_verification', 'confirmed');
+
+-- Trigger อัปเดต updated_at อัตโนมัติ
+create or replace function public.set_updated_at()
+returns trigger as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$ language plpgsql;
+
+drop trigger if exists trg_bookings_updated_at on public.bookings;
+create trigger trg_bookings_updated_at
+  before update on public.bookings
+  for each row execute function public.set_updated_at();
+
+-- ============================================================
+-- Row Level Security (RLS)
+-- Backend API จะใช้ Service Role Key (bypass RLS)
+-- แต่เปิด RLS ไว้เพื่อความปลอดภัยสูงสุดไม่ให้ฝั่ง Client แก้ข้อมูลตรงๆ
+-- ============================================================
+alter table public.packages enable row level security;
+alter table public.business_hours enable row level security;
+alter table public.blocked_dates enable row level security;
+alter table public.bookings enable row level security;
+
+-- อนุญาตให้อ่าน packages / business_hours / blocked_dates ได้แบบ public
+drop policy if exists "Public can read active packages" on public.packages;
+create policy "Public can read active packages"
+  on public.packages for select
+  using (is_active = true);
+
+drop policy if exists "Public can read business hours" on public.business_hours;
+create policy "Public can read business hours"
+  on public.business_hours for select
+  using (true);
+
+drop policy if exists "Public can read blocked dates" on public.blocked_dates;
+create policy "Public can read blocked dates"
+  on public.blocked_dates for select
+  using (true);
+
+-- ============================================================
+-- Storage Bucket สำหรับเก็บสลิปโอนเงิน
+-- ============================================================
+insert into storage.buckets (id, name, public)
+values ('payment-slips', 'payment-slips', true)
+on conflict (id) do nothing;
+
+drop policy if exists "Public can view payment slips" on storage.objects;
+create policy "Public can view payment slips"
+  on storage.objects for select
+  using (bucket_id = 'payment-slips');
+
+-- ============================================================
+-- Seed Data เริ่มต้น (สามารถแก้ไข/ลบได้ในหน้า /admin)
+-- ============================================================
+insert into public.packages (name, description, duration_minutes, price, is_active, sort_order)
+select * from (values
+  ('ดูดวงพื้นดวง + จรรายปี (โหราศาสตร์ไทย)', 'วิเคราะห์พื้นดวงชะตา การงาน การเงิน ความรัก สุขภาพ และแนวโน้มตลอด 1 ปีเต็ม พร้อมถาม-ตอบได้ไม่จำกัดในเวลา', 60, 999.00, true, 1),
+  ('ดูดวงเจาะลึกเฉพาะเรื่อง (30 นาที)', 'เจาะลึก 1-2 ประเด็นสำคัญ เช่น การงาน ย้ายงาน ความรัก หรือการลงทุน', 30, 599.00, true, 2),
+  ('วางฤกษ์มงคล (เปิดกิจการ / ขึ้นบ้านใหม่ / ออกรถ)', 'คำนวณฤกษ์มงคลเฉพาะบุคคลตามหลักโหราศาสตร์ไทย พร้อมคำแนะนำการเตรียมตัว', 45, 1490.00, true, 3)
+) as seed(name, description, duration_minutes, price, is_active, sort_order)
+where not exists (select 1 from public.packages);
+
+insert into public.business_hours (day_of_week, is_open, open_time, close_time, slot_interval_minutes)
+values
+  (0, true, '10:00:00', '20:00:00', 60),
+  (1, true, '10:00:00', '20:00:00', 60),
+  (2, true, '10:00:00', '20:00:00', 60),
+  (3, true, '10:00:00', '20:00:00', 60),
+  (4, true, '10:00:00', '20:00:00', 60),
+  (5, true, '10:00:00', '20:00:00', 60),
+  (6, true, '10:00:00', '20:00:00', 60)
+on conflict (day_of_week) do nothing;
