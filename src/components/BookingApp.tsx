@@ -16,6 +16,7 @@ import {
   User,
   AlertCircle,
   ListChecks,
+  Video,
   ZoomIn,
   X,
 } from "lucide-react";
@@ -620,6 +621,17 @@ export default function BookingApp() {
                       ฿{Number(b.total_price).toLocaleString("th-TH")}
                     </span>
                   </div>
+                  {b.status === "confirmed" && b.meeting_url && (
+                    <a
+                      href={b.meeting_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full mt-1 py-2.5 rounded-xl bg-[#3C5E46] hover:bg-[#4A7257] border border-[#6F9E7B]/60 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Video className="w-3.5 h-3.5 text-[#D9C28C]" />
+                      เข้าห้องดูดวง (Google Meet)
+                    </a>
+                  )}
                   {b.status === "pending_payment" &&
                     b.hold_expires_at &&
                     new Date(b.hold_expires_at).getTime() > Date.now() && (

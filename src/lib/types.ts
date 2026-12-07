@@ -59,6 +59,9 @@ export interface BookingRecord {
   status: BookingStatus;
   payment_method: string;
   slip_url: string;
+  meeting_url?: string;
+  google_event_id?: string;
+  reminded_at?: string | null;
   hold_expires_at: string | null;
   paid_at: string | null;
   created_at: string;

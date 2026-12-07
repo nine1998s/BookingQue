@@ -6,6 +6,7 @@ import {
   Check,
   Clock,
   ExternalLink,
+  Link2,
   Loader2,
   Lock,
   LogOut,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Save,
   Trash2,
+  Video,
   X,
 } from "lucide-react";
 import {
@@ -97,6 +99,8 @@ export default function AdminPage() {
   const [blockedSlotsTableMissing, setBlockedSlotsTableMissing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [actionId, setActionId] = useState<string | null>(null);
+  const [editingMeetId, setEditingMeetId] = useState<string | null>(null);
+  const [meetUrlDraft, setMeetUrlDraft] = useState<string>("");
 
   // New package form
   const [pkgName, setPkgName] = useState("");
@@ -249,9 +253,34 @@ export default function AdminPage() {
       }
       showSuccess(
         status === "confirmed"
-          ? `ยืนยันคิว ${b.booking_code} เรียบร้อยแล้ว`
+          ? data.meetCreated
+            ? `ยืนยันคิว ${b.booking_code} + สร้างห้อง Google Meet อัตโนมัติเรียบร้อยแล้ว`
+            : `ยืนยันคิว ${b.booking_code} เรียบร้อยแล้ว`
           : `ยกเลิกคิว ${b.booking_code} เรียบร้อยแล้ว`
       );
+      await fetchAll();
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const handleSaveMeetingUrl = async (bookingId: string) => {
+    setActionId(bookingId);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/admin/bookings/${bookingId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meeting_url: meetUrlDraft }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setActionError(data.message || "ไม่สามารถบันทึกลิงก์ห้องประชุมได้");
+        return;
+      }
+      setEditingMeetId(null);
+      setMeetUrlDraft("");
+      showSuccess("บันทึกลิงก์ห้องดูดวงเรียบร้อยแล้ว");
       await fetchAll();
     } finally {
       setActionId(null);
@@ -567,73 +596,139 @@ export default function AdminPage() {
                 bookings.map((b) => (
                   <div
                     key={b.id}
-                    className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 space-y-3"
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-[#D9C28C]">
-                          {b.booking_code}
-                        </span>
-                        <AdminStatusBadge status={b.status} />
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-[#D9C28C]">
+                            {b.booking_code}
+                          </span>
+                          <AdminStatusBadge status={b.status} />
+                          {b.meeting_url && (
+                            <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[#192D21] border border-[#3B5E49] text-[#9DD1AB] font-semibold">
+                              <Video className="w-3 h-3" /> มีห้อง Meet แล้ว
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-bold text-sm text-[#F3F6F4]">
+                          {b.packages?.name} —{" "}
+                          <span className="text-[#D9C28C]">
+                            ฿{Number(b.total_price).toLocaleString("th-TH")}
+                          </span>
+                        </p>
+                        <p className="text-xs text-[#A7BDB0]">
+                          วันที่ <strong className="text-white">{b.booking_date}</strong> เวลา{" "}
+                          <strong className="text-[#9DC5A7]">
+                            {b.start_time.slice(0, 5)} - {b.end_time.slice(0, 5)} น.
+                          </strong>
+                        </p>
+                        <p className="text-xs text-[#8FA697]">
+                          ผู้จอง: {b.customer_name} ({b.customer_phone})
+                          {b.customer_note ? ` • หมายเหตุ: ${b.customer_note}` : ""}
+                        </p>
                       </div>
-                      <p className="font-bold text-sm text-[#F3F6F4]">
-                        {b.packages?.name} —{" "}
-                        <span className="text-[#D9C28C]">
-                          ฿{Number(b.total_price).toLocaleString("th-TH")}
-                        </span>
-                      </p>
-                      <p className="text-xs text-[#A7BDB0]">
-                        วันที่ <strong className="text-white">{b.booking_date}</strong> เวลา{" "}
-                        <strong className="text-[#9DC5A7]">
-                          {b.start_time.slice(0, 5)} - {b.end_time.slice(0, 5)} น.
-                        </strong>
-                      </p>
-                      <p className="text-xs text-[#8FA697]">
-                        ผู้จอง: {b.customer_name} ({b.customer_phone})
-                        {b.customer_note ? ` • หมายเหตุ: ${b.customer_note}` : ""}
-                      </p>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      {b.slip_url && (
-                        <a
-                          href={b.slip_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#CFE4D5] text-xs font-semibold hover:bg-[#233429]"
-                        >
-                          ดูสลิป <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                      {b.status !== "confirmed" &&
-                        b.status !== "cancelled" &&
-                        b.status !== "expired" && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {b.slip_url && (
+                          <a
+                            href={b.slip_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#CFE4D5] text-xs font-semibold hover:bg-[#233429]"
+                          >
+                            ดูสลิป <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        {b.meeting_url && (
+                          <a
+                            href={b.meeting_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#203829] border border-[#4A7559] text-[#D9F0E0] text-xs font-semibold hover:bg-[#2A4936]"
+                          >
+                            <Video className="w-3.5 h-3.5 text-[#D9C28C]" />
+                            เข้าห้อง Meet
+                          </a>
+                        )}
+                        {b.status !== "cancelled" && b.status !== "expired" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingMeetId === b.id) {
+                                setEditingMeetId(null);
+                              } else {
+                                setEditingMeetId(b.id);
+                                setMeetUrlDraft(b.meeting_url || "");
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#141D18] border border-[#2C4034] text-[#B8CBBF] text-xs font-semibold hover:bg-[#1C2922]"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            {b.meeting_url ? "แก้ลิงก์ห้อง" : "ใส่ลิงก์ Meet"}
+                          </button>
+                        )}
+                        {b.status !== "confirmed" &&
+                          b.status !== "cancelled" &&
+                          b.status !== "expired" && (
+                            <button
+                              type="button"
+                              disabled={actionId === b.id}
+                              onClick={() => handleUpdateBooking(b, "confirmed")}
+                              className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+                            >
+                              {actionId === b.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              ยืนยันคิว (แจ้ง LINE)
+                            </button>
+                          )}
+                        {b.status !== "cancelled" && b.status !== "expired" && (
                           <button
                             type="button"
                             disabled={actionId === b.id}
-                            onClick={() => handleUpdateBooking(b, "confirmed")}
-                            className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+                            onClick={() => handleUpdateBooking(b, "cancelled")}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/50 text-rose-200 text-xs font-semibold"
                           >
-                            {actionId === b.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Check className="w-3.5 h-3.5" />
-                            )}
-                            ยืนยันคิว (แจ้ง LINE)
+                            <X className="w-3.5 h-3.5" />
+                            ยกเลิก
                           </button>
                         )}
-                      {b.status !== "cancelled" && b.status !== "expired" && (
-                        <button
-                          type="button"
-                          disabled={actionId === b.id}
-                          onClick={() => handleUpdateBooking(b, "cancelled")}
-                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/50 text-rose-200 text-xs font-semibold"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          ยกเลิก
-                        </button>
-                      )}
+                      </div>
                     </div>
+
+                    {/* Emergency Manual Meeting URL Editor */}
+                    {editingMeetId === b.id && (
+                      <div className="pt-3 border-t border-[#1E2C23] flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <input
+                          type="url"
+                          value={meetUrlDraft}
+                          onChange={(e) => setMeetUrlDraft(e.target.value)}
+                          placeholder="วางลิงก์ https://meet.google.com/xxx-xxxx-xxx หรือลิงก์ LINE Meeting"
+                          className="flex-1 rounded-xl bg-[#0B0F0D] border border-[#2F4638] px-3 py-2 text-xs text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
+                        />
+                        <div className="flex items-center gap-2 shrink-0">
+                          <a
+                            href="https://meet.google.com/new"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#D9C28C] text-xs font-semibold hover:bg-[#233429]"
+                          >
+                            + สร้างห้อง Meet
+                          </a>
+                          <button
+                            type="button"
+                            disabled={actionId === b.id}
+                            onClick={() => handleSaveMeetingUrl(b.id)}
+                            className="px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+                          >
+                            บันทึกลิงก์
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))
               )}

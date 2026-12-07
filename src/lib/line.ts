@@ -30,10 +30,41 @@ function statusBadge(status: BookingRecord["status"]): { label: string; color: s
   }
 }
 
-function buildBookingFlexMessage(booking: BookingRecord, title: string, footerNote: string) {
+function buildBookingFlexMessage(
+  booking: BookingRecord,
+  title: string,
+  footerNote: string,
+  actionButton?: { label: string; uri: string }
+) {
   const badge = statusBadge(booking.status);
   const shopName = process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา";
   const packageName = booking.packages?.name || "แพ็กเกจดูดวง";
+
+  const footerContents: unknown[] = [
+    {
+      type: "text",
+      text: footerNote,
+      size: "xs",
+      color: "#475569",
+      wrap: true,
+      align: "center",
+    },
+  ];
+
+  if (actionButton?.uri && /^https?:\/\//i.test(actionButton.uri)) {
+    footerContents.push({
+      type: "button",
+      style: "primary",
+      color: "#2E523B",
+      height: "sm",
+      margin: "md",
+      action: {
+        type: "uri",
+        label: actionButton.label.slice(0, 40),
+        uri: actionButton.uri,
+      },
+    });
+  }
 
   return {
     type: "flex",
@@ -208,16 +239,7 @@ function buildBookingFlexMessage(booking: BookingRecord, title: string, footerNo
         layout: "vertical",
         backgroundColor: "#F8FAFC",
         paddingAll: "14px",
-        contents: [
-          {
-            type: "text",
-            text: footerNote,
-            size: "xs",
-            color: "#475569",
-            wrap: true,
-            align: "center",
-          },
-        ],
+        contents: footerContents,
       },
     },
   };
@@ -296,18 +318,68 @@ export async function notifyCustomerBooking(
     event === "confirmed"
       ? {
           title: "ยืนยันการจองคิวและชำระเงินสำเร็จ",
-          footer: "ถึงเวลานัดหมาย สามารถทักแชทนี้เข้ามาได้เลยครับ ขอบคุณที่ใช้บริการ",
+          footer: booking.meeting_url
+            ? "ถึงเวลานัดหมาย สามารถกดปุ่มด้านล่างเพื่อเข้าห้องดูดวงได้เลยครับ"
+            : "ถึงเวลานัดหมาย สามารถทักแชทนี้เข้ามาได้เลยครับ ขอบคุณที่ใช้บริการ",
         }
       : {
           title: "แจ้งยกเลิกการจองคิว",
           footer: "หากมีข้อสงสัยหรือต้องการเลื่อนคิว สามารถพิมพ์สอบถามในแชทนี้ได้เลยครับ",
         };
 
-  const flex = buildBookingFlexMessage(booking, copy.title, copy.footer);
+  const meetButton =
+    event === "confirmed" && booking.meeting_url
+      ? { label: "เข้าห้องดูดวง (Google Meet)", uri: booking.meeting_url }
+      : undefined;
+
+  const flex = buildBookingFlexMessage(booking, copy.title, copy.footer, meetButton);
   const customerResult = await pushLineMessage(booking.line_user_id, [flex]);
 
   return {
     ...customerResult,
     adminNotified: false,
+  };
+}
+
+/**
+ * Send pre-appointment reminder (~30 mins before session) to BOTH customer and admin(s).
+ */
+export async function notifyUpcomingReminder(
+  booking: BookingRecord
+): Promise<{ customerOk: boolean; adminOk: boolean }> {
+  const meetButton = booking.meeting_url
+    ? { label: "เข้าห้องดูดวง (Google Meet)", uri: booking.meeting_url }
+    : undefined;
+
+  const customerFlex = buildBookingFlexMessage(
+    booking,
+    "ใกล้ถึงเวลานัดดูดวงแล้ว (อีก ~30 นาที)",
+    "กรุณาเตรียมวัน-เดือน-ปีเกิด เวลาตกฟาก (หากทราบ) และคำถามที่อยากเน้น เพื่อให้ได้คำตอบครบถ้วนครับ",
+    meetButton
+  );
+  const customerRes = await pushLineMessage(booking.line_user_id, [customerFlex]);
+
+  const adminUserIds = (process.env.LINE_ADMIN_USER_ID || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+
+  let adminOk = false;
+  if (adminUserIds.length > 0) {
+    const adminFlex = buildBookingFlexMessage(
+      booking,
+      "แจ้งเตือนคิวดูดวงกำลังจะเริ่ม (อีก ~30 นาที)",
+      `ผู้จอง: ${booking.customer_name} (${booking.customer_phone})`,
+      meetButton
+    );
+    const adminResults = await Promise.all(
+      adminUserIds.map((uid) => pushLineMessage(uid, [adminFlex]))
+    );
+    adminOk = adminResults.some((r) => r.ok);
+  }
+
+  return {
+    customerOk: customerRes.ok,
+    adminOk,
   };
 }

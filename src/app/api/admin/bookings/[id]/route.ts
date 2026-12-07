@@ -4,6 +4,26 @@ import { verifyAdminRequest } from "@/lib/admin-auth";
 import { notifyCustomerBooking } from "@/lib/line";
 import { BookingRecord } from "@/lib/types";
 import { timeToMinutes } from "@/lib/slots";
+import {
+  createGoogleMeetEvent,
+  deleteGoogleCalendarEvent,
+  isGoogleCalendarConfigured,
+} from "@/lib/google-calendar";
+
+function validateMeetingUrl(raw: unknown): { ok: true; value: string } | { ok: false } {
+  if (typeof raw !== "string") return { ok: false };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: "" };
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return { ok: false };
+    }
+    return { ok: true, value: parsed.toString() };
+  } catch {
+    return { ok: false };
+  }
+}
 
 export async function PATCH(
   req: NextRequest,
@@ -22,17 +42,44 @@ export async function PATCH(
   }
 
   try {
-    const { status } = await req.json();
-    if (!["confirmed", "cancelled"].includes(status)) {
+    const body = await req.json();
+    const { status, meeting_url: rawMeetingUrl } = body;
+
+    const hasStatus = status !== undefined;
+    const hasMeetingUrl = rawMeetingUrl !== undefined;
+
+    if (!hasStatus && !hasMeetingUrl) {
+      return NextResponse.json(
+        { error: "NOTHING_TO_UPDATE", message: "ไม่มีข้อมูลที่ต้องการอัปเดต" },
+        { status: 400 }
+      );
+    }
+
+    if (hasStatus && !["confirmed", "cancelled"].includes(status)) {
       return NextResponse.json({ error: "INVALID_STATUS" }, { status: 400 });
+    }
+
+    let validatedManualUrl: string | undefined;
+    if (hasMeetingUrl) {
+      const check = validateMeetingUrl(rawMeetingUrl);
+      if (!check.ok) {
+        return NextResponse.json(
+          {
+            error: "INVALID_MEETING_URL",
+            message: "กรุณาระบุลิงก์ห้องประชุมที่ถูกต้อง (ขึ้นต้นด้วย https://)",
+          },
+          { status: 400 }
+        );
+      }
+      validatedManualUrl = check.value;
     }
 
     const supabase = getSupabaseAdmin();
 
-    // Load current booking to guard against confirming expired/overlapping slots
+    // Load full booking record (needed for overlap check & Google Calendar event details)
     const { data: current, error: loadErr } = await supabase
       .from("bookings")
-      .select("id, booking_date, start_time, end_time, status")
+      .select("*, packages(*)")
       .eq("id", id)
       .single();
 
@@ -43,8 +90,41 @@ export async function PATCH(
       );
     }
 
+    const currentBooking = current as BookingRecord;
+
+    // Case A: Manual meeting_url edit only (no status change)
+    if (!hasStatus && hasMeetingUrl) {
+      const { data: updated, error } = await supabase
+        .from("bookings")
+        .update({ meeting_url: validatedManualUrl })
+        .eq("id", id)
+        .select("*, packages(*)")
+        .single();
+
+      if (error) {
+        if (error.message?.includes("meeting_url")) {
+          return NextResponse.json(
+            {
+              error: "COLUMN_MISSING",
+              message: "ยังไม่ได้เพิ่มคอลัมน์ meeting_url ใน Supabase กรุณารันคำสั่ง SQL ก่อน",
+            },
+            { status: 503 }
+          );
+        }
+        throw error;
+      }
+
+      return NextResponse.json({ booking: updated });
+    }
+
+    // Case B: Status transition (confirmed / cancelled)
+    let nextMeetingUrl = validatedManualUrl ?? currentBooking.meeting_url ?? "";
+    let nextGoogleEventId = currentBooking.google_event_id ?? "";
+    let meetCreated = false;
+    let meetNote: string | null = null;
+
     if (status === "confirmed") {
-      if (current.status === "expired" || current.status === "cancelled") {
+      if (currentBooking.status === "expired" || currentBooking.status === "cancelled") {
         return NextResponse.json(
           {
             error: "CANNOT_CONFIRM_CLOSED",
@@ -57,12 +137,12 @@ export async function PATCH(
       const { data: others } = await supabase
         .from("bookings")
         .select("id, start_time, end_time")
-        .eq("booking_date", current.booking_date)
-        .neq("id", current.id)
+        .eq("booking_date", currentBooking.booking_date)
+        .neq("id", currentBooking.id)
         .in("status", ["pending_payment", "awaiting_verification", "confirmed"]);
 
-      const curStart = timeToMinutes(current.start_time);
-      const curEnd = timeToMinutes(current.end_time);
+      const curStart = timeToMinutes(currentBooking.start_time);
+      const curEnd = timeToMinutes(currentBooking.end_time);
       const hasOverlap = (others || []).some((o) => {
         const oStart = timeToMinutes(o.start_time);
         const oEnd = timeToMinutes(o.end_time);
@@ -78,30 +158,74 @@ export async function PATCH(
           { status: 409 }
         );
       }
+
+      // Auto-create Google Calendar event + Google Meet link if none provided yet
+      if (!nextMeetingUrl && isGoogleCalendarConfigured()) {
+        const meetRes = await createGoogleMeetEvent(currentBooking);
+        if (meetRes.ok) {
+          nextMeetingUrl = meetRes.meetingUrl;
+          nextGoogleEventId = meetRes.eventId;
+          meetCreated = true;
+        } else {
+          meetNote = meetRes.error;
+        }
+      }
     }
 
-    const { data: updated, error } = await supabase
+    if (status === "cancelled" && currentBooking.google_event_id) {
+      await deleteGoogleCalendarEvent(currentBooking.google_event_id);
+      nextGoogleEventId = "";
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      status,
+      hold_expires_at: null,
+      ...(status === "confirmed" ? { paid_at: new Date().toISOString() } : {}),
+      ...(nextMeetingUrl !== undefined ? { meeting_url: nextMeetingUrl } : {}),
+      ...(nextGoogleEventId !== undefined ? { google_event_id: nextGoogleEventId } : {}),
+    };
+
+    let { data: updated, error } = await supabase
       .from("bookings")
-      .update({
-        status,
-        hold_expires_at: null,
-        ...(status === "confirmed" ? { paid_at: new Date().toISOString() } : {}),
-      })
+      .update(updatePayload)
       .eq("id", id)
       .select("*, packages(*)")
       .single();
 
+    // Backward compatibility if DB hasn't added meeting_url / google_event_id columns yet
+    if (
+      error &&
+      (error.message?.includes("meeting_url") || error.message?.includes("google_event_id"))
+    ) {
+      const { meeting_url: _m, google_event_id: _g, ...legacyPayload } = updatePayload;
+      void _m;
+      void _g;
+      ({ data: updated, error } = await supabase
+        .from("bookings")
+        .update(legacyPayload)
+        .eq("id", id)
+        .select("*, packages(*)")
+        .single());
+    }
+
     if (error) throw error;
 
+    const recordForLine: BookingRecord = {
+      ...(updated as BookingRecord),
+      meeting_url: nextMeetingUrl || (updated as BookingRecord).meeting_url || "",
+    };
+
     const lineResult = await notifyCustomerBooking(
-      updated as BookingRecord,
+      recordForLine,
       status === "confirmed" ? "confirmed" : "cancelled"
     );
 
     return NextResponse.json({
-      booking: updated,
+      booking: recordForLine,
       lineNotified: lineResult.ok,
       lineNote: lineResult.error || null,
+      meetCreated,
+      meetNote,
     });
   } catch (err) {
     console.error("[PATCH /api/admin/bookings/[id]]", err);

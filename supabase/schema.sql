@@ -77,11 +77,19 @@ create table if not exists public.bookings (
     check (status in ('pending_payment', 'awaiting_verification', 'confirmed', 'cancelled', 'expired')),
   payment_method text not null default 'promptpay_slip',
   slip_url text default '',
+  meeting_url text default '',
+  google_event_id text default '',
+  reminded_at timestamptz,
   hold_expires_at timestamptz,
   paid_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- รองรับการอัปเกรดตาราง bookings เดิมให้มีคอลัมน์ Google Meet & แจ้งเตือนก่อนถึงคิว
+alter table public.bookings add column if not exists meeting_url text default '';
+alter table public.bookings add column if not exists google_event_id text default '';
+alter table public.bookings add column if not exists reminded_at timestamptz;
 
 -- Index เพื่อค้นหาคิวตามวันที่และลูกค้าได้เร็ว
 create index if not exists idx_bookings_date_status on public.bookings (booking_date, status);

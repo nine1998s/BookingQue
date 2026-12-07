@@ -14,6 +14,14 @@ export function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // Cron endpoints are called server-to-server (e.g. Vercel Cron / cron-job.org)
+  // and enforce their own CRON_SECRET bearer check.
+  if (pathname.startsWith("/api/cron/")) {
+    const res = NextResponse.next();
+    res.headers.set("Cache-Control", "no-store, max-age=0");
+    return res;
+  }
+
   // 1. Block known automated bot / script User-Agents in production
   if (isSuspiciousBot(req)) {
     return NextResponse.json(
