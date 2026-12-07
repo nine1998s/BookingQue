@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   CalendarOff,
   Check,
+  Clock,
   ExternalLink,
   Loader2,
   Lock,
@@ -11,12 +12,30 @@ import {
   Package,
   Plus,
   RefreshCw,
+  Save,
   Trash2,
   X,
 } from "lucide-react";
-import { BlockedDate, BookingRecord, PackageCategory, PackageItem } from "@/lib/types";
+import {
+  BlockedDate,
+  BlockedSlot,
+  BookingRecord,
+  BusinessHour,
+  PackageCategory,
+  PackageItem,
+} from "@/lib/types";
 
-type AdminTab = "bookings" | "packages" | "blocked";
+type AdminTab = "bookings" | "packages" | "hours" | "blocked";
+
+const THAI_DAYS = [
+  "วันอาทิตย์",
+  "วันจันทร์",
+  "วันอังคาร",
+  "วันพุธ",
+  "วันพฤหัสบดี",
+  "วันศุกร์",
+  "วันเสาร์",
+];
 
 function AdminStatusBadge({ status }: { status: BookingRecord["status"] }) {
   const styles: Record<BookingRecord["status"], { cls: string; label: string }> = {
@@ -65,12 +84,17 @@ export default function AdminPage() {
   const [authenticated, setAuthenticated] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>("bookings");
 
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [packages, setPackages] = useState<PackageItem[]>([]);
+  const [businessHours, setBusinessHours] = useState<BusinessHour[]>([]);
+  const [savingHours, setSavingHours] = useState(false);
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
+  const [blockedSlots, setBlockedSlots] = useState<BlockedSlot[]>([]);
+  const [blockedSlotsTableMissing, setBlockedSlotsTableMissing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [actionId, setActionId] = useState<string | null>(null);
 
@@ -81,9 +105,20 @@ export default function AdminPage() {
   const [pkgDuration, setPkgDuration] = useState("60");
   const [pkgPrice, setPkgPrice] = useState("999");
 
-  // New blocked date
+  // New blocked date (full day)
   const [blockDate, setBlockDate] = useState("");
   const [blockReason, setBlockReason] = useState("วันหยุดร้าน");
+
+  // New blocked time slot (specific hours on a date)
+  const [slotBlockDate, setSlotBlockDate] = useState("");
+  const [slotStartTime, setSlotStartTime] = useState("13:00");
+  const [slotEndTime, setSlotEndTime] = useState("15:00");
+  const [slotReason, setSlotReason] = useState("ปิดรับคิวช่วงเวลานี้");
+
+  const showSuccess = (msg: string) => {
+    setActionSuccess(msg);
+    setTimeout(() => setActionSuccess(null), 3500);
+  };
 
   // Check existing HttpOnly session cookie on mount
   useEffect(() => {
@@ -111,26 +146,39 @@ export default function AdminPage() {
     setLoading(true);
     setActionError(null);
     try {
-      const [bRes, pRes, dRes] = await Promise.all([
+      const [bRes, pRes, hRes, dRes, sRes] = await Promise.all([
         fetch(`/api/admin/bookings?status=${statusFilter}`),
         fetch("/api/admin/packages"),
+        fetch("/api/admin/business-hours"),
         fetch("/api/admin/blocked-dates"),
+        fetch("/api/admin/blocked-slots"),
       ]);
 
-      if (bRes.status === 401 || pRes.status === 401 || dRes.status === 401) {
+      if (
+        bRes.status === 401 ||
+        pRes.status === 401 ||
+        hRes.status === 401 ||
+        dRes.status === 401 ||
+        sRes.status === 401
+      ) {
         setAuthenticated(false);
         setAuthError("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
         return false;
       }
 
-      const [bData, pData, dData] = await Promise.all([
+      const [bData, pData, hData, dData, sData] = await Promise.all([
         bRes.json(),
         pRes.json(),
+        hRes.json(),
         dRes.json(),
+        sRes.json(),
       ]);
       setBookings(bData.bookings || []);
       setPackages(pData.packages || []);
+      setBusinessHours(hData.businessHours || []);
       setBlockedDates(dData.blockedDates || []);
+      setBlockedSlots(sData.blockedSlots || []);
+      setBlockedSlotsTableMissing(Boolean(sData.tableMissing));
       return true;
     } finally {
       setLoading(false);
@@ -172,7 +220,9 @@ export default function AdminPage() {
     setAuthenticated(false);
     setBookings([]);
     setPackages([]);
+    setBusinessHours([]);
     setBlockedDates([]);
+    setBlockedSlots([]);
   };
 
   const handleUpdateBooking = async (
@@ -197,6 +247,11 @@ export default function AdminPage() {
         setActionError(data.message || "ไม่สามารถอัปเดตสถานะคิวได้");
         return;
       }
+      showSuccess(
+        status === "confirmed"
+          ? `ยืนยันคิว ${b.booking_code} เรียบร้อยแล้ว`
+          : `ยกเลิกคิว ${b.booking_code} เรียบร้อยแล้ว`
+      );
       await fetchAll();
     } finally {
       setActionId(null);
@@ -225,6 +280,7 @@ export default function AdminPage() {
     }
     setPkgName("");
     setPkgDesc("");
+    showSuccess("เพิ่มแพ็กเกจใหม่เรียบร้อยแล้ว");
     await fetchAll();
   };
 
@@ -256,7 +312,35 @@ export default function AdminPage() {
       setActionError("ไม่สามารถเปลี่ยนหมวดหมู่ได้ (กรุณารันคำสั่งเพิ่มคอลัมน์ category ใน Supabase ก่อน)");
       return;
     }
+    showSuccess(`ย้าย "${pkg.name}" ไปหมวด ${next === "tarot" ? "Tarot" : "โหราศาสตร์ไทย"} แล้ว`);
     await fetchAll();
+  };
+
+  const updateHourRow = (dayOfWeek: number, patch: Partial<BusinessHour>) => {
+    setBusinessHours((prev) =>
+      prev.map((h) => (h.day_of_week === dayOfWeek ? { ...h, ...patch } : h))
+    );
+  };
+
+  const handleSaveBusinessHours = async () => {
+    setSavingHours(true);
+    setActionError(null);
+    try {
+      const res = await fetch("/api/admin/business-hours", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hours: businessHours }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setActionError(data.message || "ไม่สามารถบันทึกเวลาเปิด–ปิดร้านได้");
+        return;
+      }
+      setBusinessHours(data.businessHours || businessHours);
+      showSuccess("บันทึกเวลาเปิด–ปิดร้านเรียบร้อยแล้ว");
+    } finally {
+      setSavingHours(false);
+    }
   };
 
   const handleAddBlockedDate = async (e: React.FormEvent) => {
@@ -274,6 +358,7 @@ export default function AdminPage() {
       return;
     }
     setBlockDate("");
+    showSuccess("เพิ่มวันหยุดร้านเรียบร้อยแล้ว");
     await fetchAll();
   };
 
@@ -284,6 +369,42 @@ export default function AdminPage() {
     });
     if (!res.ok) {
       setActionError("ไม่สามารถลบวันหยุดได้");
+      return;
+    }
+    await fetchAll();
+  };
+
+  const handleAddBlockedSlot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!slotBlockDate) return;
+    setActionError(null);
+    const res = await fetch("/api/admin/blocked-slots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        blocked_date: slotBlockDate,
+        start_time: slotStartTime,
+        end_time: slotEndTime,
+        reason: slotReason,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setActionError(data.message || "ไม่สามารถปิดช่วงเวลานี้ได้");
+      return;
+    }
+    setSlotBlockDate("");
+    showSuccess("ปิดรับคิวช่วงเวลาที่เลือกเรียบร้อยแล้ว");
+    await fetchAll();
+  };
+
+  const handleDeleteBlockedSlot = async (id: string) => {
+    setActionError(null);
+    const res = await fetch(`/api/admin/blocked-slots?id=${id}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      setActionError("ไม่สามารถลบช่วงเวลาที่ปิดไว้ได้");
       return;
     }
     await fetchAll();
@@ -378,13 +499,22 @@ export default function AdminPage() {
             {actionError}
           </div>
         )}
+        {actionSuccess && (
+          <div className="bg-emerald-950/80 border border-emerald-700/60 text-emerald-200 rounded-2xl p-3.5 text-xs font-medium">
+            {actionSuccess}
+          </div>
+        )}
 
         {/* Tabs */}
         <div className="flex flex-wrap gap-2 border-b border-[#1E2B23] pb-3">
           {[
             { id: "bookings", label: `รายการจอง (${bookings.length})` },
             { id: "packages", label: `แพ็กเกจ (${packages.length})` },
-            { id: "blocked", label: `วันหยุดร้าน (${blockedDates.length})` },
+            { id: "hours", label: "เวลาเปิด–ปิดร้าน" },
+            {
+              id: "blocked",
+              label: `วันหยุด & ปิดช่วงเวลา (${blockedDates.length + blockedSlots.length})`,
+            },
           ].map((t) => (
             <button
               key={t.id}
@@ -636,58 +766,280 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* BLOCKED DATES TAB */}
-        {tab === "blocked" && (
-          <div className="grid md:grid-cols-2 gap-6">
-            <form
-              onSubmit={handleAddBlockedDate}
-              className="bg-[#121714] rounded-2xl border border-[#24332A] p-5 space-y-3 h-fit"
-            >
-              <h2 className="font-bold text-sm text-[#F3F6F4] flex items-center gap-2">
-                <CalendarOff className="w-4 h-4 text-rose-400" /> ปิดรับคิววันหยุด
-              </h2>
-              <input
-                type="date"
-                required
-                value={blockDate}
-                onChange={(e) => setBlockDate(e.target.value)}
-                className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white outline-none focus:border-[#6F9E7B]"
-              />
-              <input
-                type="text"
-                value={blockReason}
-                onChange={(e) => setBlockReason(e.target.value)}
-                placeholder="เหตุผล เช่น วันหยุดนักขัตฤกษ์"
-                className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
-              />
+        {/* BUSINESS HOURS TAB */}
+        {tab === "hours" && (
+          <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-sm text-[#F3F6F4] flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#D9C28C]" /> ตั้งค่าเวลาเปิด–ปิดร้านรายสัปดาห์
+                </h2>
+                <p className="text-xs text-[#8CA394] mt-0.5">
+                  กำหนดเวลาเปิดรับคิวและระยะห่างแต่ละรอบในแต่ละวัน (หากต้องการปิดเฉพาะบางชั่วโมงของวันใดวันหนึ่ง ไปที่แท็บ &ldquo;วันหยุด &amp; ปิดช่วงเวลา&rdquo;)
+                </p>
+              </div>
               <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold transition-colors"
+                type="button"
+                disabled={savingHours}
+                onClick={handleSaveBusinessHours}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#4A6F55] hover:bg-[#588365] disabled:bg-[#24332A] text-white text-xs font-bold shrink-0"
               >
-                เพิ่มวันหยุด
+                {savingHours ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                บันทึกเวลาทำการทั้งหมด
               </button>
-            </form>
+            </div>
 
-            <div className="space-y-2.5">
-              {blockedDates.map((d) => (
+            <div className="divide-y divide-[#1E2B23]">
+              {businessHours.map((h) => (
                 <div
-                  key={d.id}
-                  className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 flex items-center justify-between"
+                  key={h.day_of_week}
+                  className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
                 >
-                  <div>
-                    <div className="font-bold text-sm text-[#F3F6F4]">{d.blocked_date}</div>
-                    <div className="text-xs text-[#8FA697]">{d.reason}</div>
+                  <div className="flex items-center gap-3 min-w-[160px]">
+                    <button
+                      type="button"
+                      onClick={() => updateHourRow(h.day_of_week, { is_open: !h.is_open })}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                        h.is_open
+                          ? "bg-emerald-950/80 border-emerald-700/60 text-emerald-300"
+                          : "bg-zinc-900 border-zinc-700 text-zinc-400"
+                      }`}
+                    >
+                      {h.is_open ? "เปิดรับคิว" : "ปิดทำการ"}
+                    </button>
+                    <span className="font-bold text-sm text-[#F3F6F4]">
+                      {THAI_DAYS[h.day_of_week]}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    aria-label="ลบวันหยุด"
-                    onClick={() => handleDeleteBlockedDate(d.id)}
-                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-950/60"
+
+                  <div
+                    className={`flex flex-wrap items-center gap-2.5 ${
+                      !h.is_open ? "opacity-40 pointer-events-none" : ""
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-[#8CA394]">เปิด</span>
+                      <input
+                        type="time"
+                        value={h.open_time.slice(0, 5)}
+                        onChange={(e) =>
+                          updateHourRow(h.day_of_week, { open_time: e.target.value })
+                        }
+                        className="rounded-lg bg-[#0B0F0D] border border-[#2A3D31] px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#6F9E7B]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-[#8CA394]">ปิด</span>
+                      <input
+                        type="time"
+                        value={h.close_time.slice(0, 5)}
+                        onChange={(e) =>
+                          updateHourRow(h.day_of_week, { close_time: e.target.value })
+                        }
+                        className="rounded-lg bg-[#0B0F0D] border border-[#2A3D31] px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#6F9E7B]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-[#8CA394]">รอบคิวทุกๆ</span>
+                      <select
+                        value={h.slot_interval_minutes}
+                        onChange={(e) =>
+                          updateHourRow(h.day_of_week, {
+                            slot_interval_minutes: Number(e.target.value),
+                          })
+                        }
+                        className="rounded-lg bg-[#0B0F0D] border border-[#2A3D31] px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#6F9E7B]"
+                      >
+                        {[15, 30, 45, 60, 90, 120].map((m) => (
+                          <option key={m} value={m}>
+                            {m} นาที
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* BLOCKED DATES & BLOCKED TIME SLOTS TAB */}
+        {tab === "blocked" && (
+          <div className="space-y-8">
+            {/* Section 1: ปิดรับคิวเฉพาะช่วงเวลา (Specific Time Slots) */}
+            <div className="space-y-4">
+              <div>
+                <h2 className="font-bold text-base text-[#F3F6F4] flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#D9C28C]" /> ปิดรับคิวเฉพาะช่วงเวลา (วันนั้นยังเปิดช่วงอื่นปกติ)
+                </h2>
+                <p className="text-xs text-[#8CA394] mt-0.5">
+                  เช่น วันที่ 10 ธ.ค. ปิดรับเฉพาะเวลา 13:00 - 15:00 น. ช่วงเวลาอื่นในวันนั้นลูกค้ายังจองได้ตามปกติ
+                </p>
+              </div>
+
+              {blockedSlotsTableMissing && (
+                <div className="bg-amber-950/60 border border-amber-700/60 text-amber-200 rounded-2xl p-3.5 text-xs">
+                  ยังไม่ได้สร้างตาราง <code className="font-mono">blocked_slots</code> ใน Supabase กรุณารันคำสั่ง SQL สร้างตารางก่อนจึงจะบันทึกช่วงเวลาที่ปิดได้
+                </div>
+              )}
+
+              <div className="grid md:grid-cols-2 gap-6">
+                <form
+                  onSubmit={handleAddBlockedSlot}
+                  className="bg-[#121714] rounded-2xl border border-[#24332A] p-5 space-y-3 h-fit"
+                >
+                  <h3 className="font-bold text-sm text-[#D9C28C]">เพิ่มช่วงเวลาที่ปิดรับคิว</h3>
+                  <div>
+                    <label className="text-xs text-[#8CA394] block mb-1">วันที่</label>
+                    <input
+                      type="date"
+                      required
+                      value={slotBlockDate}
+                      onChange={(e) => setSlotBlockDate(e.target.value)}
+                      className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white outline-none focus:border-[#6F9E7B]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs text-[#8CA394] block mb-1">ตั้งแต่เวลา</label>
+                      <input
+                        type="time"
+                        required
+                        value={slotStartTime}
+                        onChange={(e) => setSlotStartTime(e.target.value)}
+                        className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white outline-none focus:border-[#6F9E7B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-[#8CA394] block mb-1">ถึงเวลา</label>
+                      <input
+                        type="time"
+                        required
+                        value={slotEndTime}
+                        onChange={(e) => setSlotEndTime(e.target.value)}
+                        className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white outline-none focus:border-[#6F9E7B]"
+                      />
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={slotReason}
+                    onChange={(e) => setSlotReason(e.target.value)}
+                    placeholder="เหตุผล เช่น ติดธุระส่วนตัว / พักเบรก"
+                    className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold transition-colors"
+                  >
+                    ปิดรับคิวช่วงเวลานี้
+                  </button>
+                </form>
+
+                <div className="space-y-2.5">
+                  {blockedSlots.length === 0 ? (
+                    <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-6 text-center text-xs text-[#8CA394]">
+                      ยังไม่มีช่วงเวลาที่ปิดรับคิว
+                    </div>
+                  ) : (
+                    blockedSlots.map((s) => (
+                      <div
+                        key={s.id}
+                        className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 flex items-center justify-between gap-3"
+                      >
+                        <div>
+                          <div className="font-bold text-sm text-[#F3F6F4]">
+                            {s.blocked_date}{" "}
+                            <span className="text-[#D9C28C] font-mono">
+                              ({s.start_time.slice(0, 5)} - {s.end_time.slice(0, 5)} น.)
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#8FA697] mt-0.5">{s.reason}</div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="ลบช่วงเวลาที่ปิด"
+                          onClick={() => handleDeleteBlockedSlot(s.id)}
+                          className="p-2 rounded-lg text-rose-400 hover:bg-rose-950/60"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <hr className="border-[#1E2B23]" />
+
+            {/* Section 2: ปิดรับคิวทั้งวัน (Full-day Blocked Dates) */}
+            <div className="space-y-4">
+              <h2 className="font-bold text-base text-[#F3F6F4] flex items-center gap-2">
+                <CalendarOff className="w-4 h-4 text-rose-400" /> ปิดรับคิวทั้งวัน (วันหยุดพิเศษ)
+              </h2>
+
+              <div className="grid md:grid-cols-2 gap-6">
+                <form
+                  onSubmit={handleAddBlockedDate}
+                  className="bg-[#121714] rounded-2xl border border-[#24332A] p-5 space-y-3 h-fit"
+                >
+                  <h3 className="font-bold text-sm text-rose-300">เพิ่มวันหยุดเต็มวัน</h3>
+                  <input
+                    type="date"
+                    required
+                    value={blockDate}
+                    onChange={(e) => setBlockDate(e.target.value)}
+                    className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white outline-none focus:border-[#6F9E7B]"
+                  />
+                  <input
+                    type="text"
+                    value={blockReason}
+                    onChange={(e) => setBlockReason(e.target.value)}
+                    placeholder="เหตุผล เช่น วันหยุดนักขัตฤกษ์"
+                    className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-2 text-sm text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold transition-colors"
+                  >
+                    เพิ่มวันหยุดเต็มวัน
+                  </button>
+                </form>
+
+                <div className="space-y-2.5">
+                  {blockedDates.length === 0 ? (
+                    <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-6 text-center text-xs text-[#8CA394]">
+                      ยังไม่มีวันหยุดพิเศษ
+                    </div>
+                  ) : (
+                    blockedDates.map((d) => (
+                      <div
+                        key={d.id}
+                        className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 flex items-center justify-between"
+                      >
+                        <div>
+                          <div className="font-bold text-sm text-[#F3F6F4]">{d.blocked_date}</div>
+                          <div className="text-xs text-[#8FA697]">{d.reason}</div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="ลบวันหยุด"
+                          onClick={() => handleDeleteBlockedDate(d.id)}
+                          className="p-2 rounded-lg text-rose-400 hover:bg-rose-950/60"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         )}

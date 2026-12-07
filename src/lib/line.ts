@@ -256,35 +256,58 @@ async function pushLineMessage(to: string, messages: unknown[]): Promise<{ ok: b
 export async function notifyCustomerBooking(
   booking: BookingRecord,
   event: "payment_submitted" | "confirmed" | "cancelled"
-) {
-  const copy = {
-    payment_submitted: {
-      title: "ได้รับข้อมูลการจองและสลิปแล้ว",
-      footer: "ขอบคุณครับ ทางร้านกำลังตรวจสอบยอดชำระและจะยืนยันคิวให้โดยเร็วที่สุด",
-    },
-    confirmed: {
-      title: "ยืนยันการจองคิวสำเร็จ",
-      footer: "ถึงเวลานัดหมาย สามารถทักแชทนี้เข้ามาได้เลยครับ ขอบคุณที่ใช้บริการ",
-    },
-    cancelled: {
-      title: "แจ้งยกเลิกการจองคิว",
-      footer: "หากมีข้อสงสัยหรือต้องการเลื่อนคิว สามารถพิมพ์สอบถามในแชทนี้ได้เลยครับ",
-    },
-  }[event];
+): Promise<{ ok: boolean; error?: string; adminNotified?: boolean }> {
+  const adminUserIds = (process.env.LINE_ADMIN_USER_ID || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+
+  // 1. เมื่อลูกค้าจองและแนบสลิปเข้ามา:
+  //    - ไม่ส่งข้อความซ้ำหาลูกค้า (ลดการส่งซ้ำซ้อน รอส่งทีเดียวตอนยืนยันคิวสำเร็จ)
+  //    - ส่งแจ้งเตือนเข้า LINE ส่วนตัวของแอดมินทุกคน (รองรับหลายคน คั่นด้วย ,)
+  if (event === "payment_submitted") {
+    if (adminUserIds.length === 0) {
+      return {
+        ok: false,
+        adminNotified: false,
+        error: "LINE_ADMIN_USER_ID not configured",
+      };
+    }
+
+    const adminFlex = buildBookingFlexMessage(
+      booking,
+      "มีลูกค้าจองคิวและชำระเงินเข้ามาใหม่",
+      `ผู้จอง: ${booking.customer_name} (${booking.customer_phone}) | ตรวจสอบสลิปและยืนยันคิวได้ที่ /admin`
+    );
+    const results = await Promise.all(
+      adminUserIds.map((uid) => pushLineMessage(uid, [adminFlex]))
+    );
+    const anyOk = results.some((r) => r.ok);
+    const firstErr = results.find((r) => !r.ok)?.error;
+    return {
+      ok: false, // customer intentionally not messaged yet
+      adminNotified: anyOk,
+      error: anyOk ? undefined : firstErr,
+    };
+  }
+
+  // 2. ส่งหาลูกค้าเฉพาะตอน "ยืนยันคิวและชำระเงินสำเร็จ" หรือ "คิวถูกยกเลิก" เท่านั้น
+  const copy =
+    event === "confirmed"
+      ? {
+          title: "ยืนยันการจองคิวและชำระเงินสำเร็จ",
+          footer: "ถึงเวลานัดหมาย สามารถทักแชทนี้เข้ามาได้เลยครับ ขอบคุณที่ใช้บริการ",
+        }
+      : {
+          title: "แจ้งยกเลิกการจองคิว",
+          footer: "หากมีข้อสงสัยหรือต้องการเลื่อนคิว สามารถพิมพ์สอบถามในแชทนี้ได้เลยครับ",
+        };
 
   const flex = buildBookingFlexMessage(booking, copy.title, copy.footer);
   const customerResult = await pushLineMessage(booking.line_user_id, [flex]);
 
-  // Optionally notify shop owner / admin
-  const adminUserId = process.env.LINE_ADMIN_USER_ID;
-  if (adminUserId && event !== "cancelled") {
-    const adminFlex = buildBookingFlexMessage(
-      booking,
-      event === "payment_submitted" ? "มีคิวจองใหม่ (รอตรวจสลิป)" : "ยืนยันคิวจองแล้ว",
-      `เบอร์โทรลูกค้า: ${booking.customer_phone} | จัดการคิวได้ที่หน้า /admin`
-    );
-    await pushLineMessage(adminUserId, [adminFlex]);
-  }
-
-  return customerResult;
+  return {
+    ...customerResult,
+    adminNotified: false,
+  };
 }

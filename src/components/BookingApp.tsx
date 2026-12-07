@@ -950,6 +950,8 @@ export default function BookingApp() {
                               {!slot.available
                                 ? slot.reason === "past"
                                   ? "เลยเวลา"
+                                  : slot.reason === "blocked"
+                                  ? "ปิดรับคิว"
                                   : slot.reason === "holding"
                                   ? "กำลังจอง"
                                   : "เต็มแล้ว"
@@ -1242,8 +1244,8 @@ export default function BookingApp() {
                   </h2>
                   <p className="text-xs text-[#9BB2A3] leading-relaxed">
                     {lineNotified
-                      ? "ระบบได้ส่งการ์ดยืนยันการจองไปยังแชท LINE OA ของคุณเรียบร้อยแล้ว"
-                      : "ทางร้านได้รับข้อมูลการจองและสลิปแล้ว เมื่อแอดมินตรวจสอบเรียบร้อย ระบบจะแจ้งเตือนกลับทางแชท LINE OA ทันที"}
+                      ? "ระบบได้ส่งการ์ดยืนยันการจองและชำระเงินไปยังแชท LINE OA ของคุณเรียบร้อยแล้ว"
+                      : "ทางร้านได้รับข้อมูลการจองและสลิปแล้ว เมื่อแอดมินตรวจสอบยอดชำระเรียบร้อย ระบบจะส่งการ์ดยืนยันคิวไปยังแชท LINE OA ของคุณทันที"}
                   </p>
 
                   <div className="bg-[#0B0F0D] rounded-2xl p-4 text-left space-y-2 border border-[#223128] text-xs">

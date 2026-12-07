@@ -34,6 +34,14 @@ export interface BlockedDate {
   reason: string;
 }
 
+export interface BlockedSlot {
+  id: string;
+  blocked_date: string;
+  start_time: string;
+  end_time: string;
+  reason: string;
+}
+
 export interface BookingRecord {
   id: string;
   booking_code: string;
@@ -61,7 +69,7 @@ export interface TimeSlot {
   startTime: string; // "10:00"
   endTime: string;   // "11:00"
   available: boolean;
-  reason?: "booked" | "past" | "holding";
+  reason?: "booked" | "past" | "holding" | "blocked";
 }
 
 export interface LineProfile {

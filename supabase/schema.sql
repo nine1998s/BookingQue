@@ -45,6 +45,19 @@ create table if not exists public.blocked_dates (
   created_at timestamptz not null default now()
 );
 
+-- 3.1 ตารางปิดรับคิวเฉพาะช่วงเวลาในวันนั้น (Blocked Time Slots)
+create table if not exists public.blocked_slots (
+  id uuid primary key default gen_random_uuid(),
+  blocked_date date not null,
+  start_time time not null,
+  end_time time not null,
+  reason text default 'ปิดรับคิวช่วงเวลานี้',
+  created_at timestamptz not null default now(),
+  check (end_time > start_time)
+);
+
+create index if not exists idx_blocked_slots_date on public.blocked_slots (blocked_date);
+
 -- 4. ตารางการจองคิว (Bookings)
 create table if not exists public.bookings (
   id uuid primary key default gen_random_uuid(),
@@ -101,6 +114,7 @@ create trigger trg_bookings_updated_at
 alter table public.packages enable row level security;
 alter table public.business_hours enable row level security;
 alter table public.blocked_dates enable row level security;
+alter table public.blocked_slots enable row level security;
 alter table public.bookings enable row level security;
 
 -- อนุญาตให้อ่าน packages / business_hours / blocked_dates ได้แบบ public
@@ -117,6 +131,11 @@ create policy "Public can read business hours"
 drop policy if exists "Public can read blocked dates" on public.blocked_dates;
 create policy "Public can read blocked dates"
   on public.blocked_dates for select
+  using (true);
+
+drop policy if exists "Public can read blocked slots" on public.blocked_slots;
+create policy "Public can read blocked slots"
+  on public.blocked_slots for select
   using (true);
 
 -- ============================================================

@@ -43,6 +43,7 @@ export function buildAvailableSlots(params: {
   intervalMinutes: number;
   durationMinutes: number;
   existingBookings: Array<{ start_time: string; end_time: string; status: string }>;
+  blockedSlots?: Array<{ start_time: string; end_time: string; reason?: string }>;
 }): TimeSlot[] {
   const {
     dateStr,
@@ -51,6 +52,7 @@ export function buildAvailableSlots(params: {
     intervalMinutes,
     durationMinutes,
     existingBookings,
+    blockedSlots = [],
   } = params;
 
   const openMin = timeToMinutes(openTime);
@@ -67,6 +69,18 @@ export function buildAvailableSlots(params: {
     // Check if in the past (for today, require at least 15 mins lead time)
     if (dateStr < todayStr || (dateStr === todayStr && start <= minutesNow + 15)) {
       slots.push({ startTime, endTime, available: false, reason: "past" });
+      continue;
+    }
+
+    // Check if blocked by admin for a specific time range
+    const isBlockedSlot = blockedSlots.some((bs) => {
+      const bsStart = timeToMinutes(bs.start_time);
+      const bsEnd = timeToMinutes(bs.end_time);
+      return start < bsEnd && end > bsStart;
+    });
+
+    if (isBlockedSlot) {
+      slots.push({ startTime, endTime, available: false, reason: "blocked" });
       continue;
     }
 

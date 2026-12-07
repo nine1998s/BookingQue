@@ -277,6 +277,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // 9.5 Check blocked_slots server-side (specific time ranges closed by admin)
+    const { data: blockedSlots } = await supabase
+      .from("blocked_slots")
+      .select("start_time, end_time, reason")
+      .eq("blocked_date", bookingDate);
+
+    const blockedOverlap = (blockedSlots || []).find((bs) => {
+      const bsStart = timeToMinutes(bs.start_time);
+      const bsEnd = timeToMinutes(bs.end_time);
+      return startMin < bsEnd && endMin > bsStart;
+    });
+
+    if (blockedOverlap) {
+      return NextResponse.json(
+        {
+          error: "SLOT_BLOCKED",
+          message: blockedOverlap.reason
+            ? `ช่วงเวลานี้ปิดรับคิว: ${blockedOverlap.reason}`
+            : "ช่วงเวลานี้ปิดรับคิว กรุณาเลือกเวลาอื่น",
+        },
+        { status: 400 }
+      );
+    }
+
     // 10. Check for overlapping active bookings
     const { data: existing } = await supabase
       .from("bookings")

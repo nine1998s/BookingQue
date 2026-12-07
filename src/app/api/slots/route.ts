@@ -105,12 +105,19 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 5. Fetch active bookings for this date
-    const { data: bookings, error: bookingsError } = await supabase
-      .from("bookings")
-      .select("start_time, end_time, status")
-      .eq("booking_date", dateStr)
-      .in("status", ["pending_payment", "awaiting_verification", "confirmed"]);
+    // 5. Fetch active bookings & blocked time slots for this date
+    const [{ data: bookings, error: bookingsError }, { data: blockedSlots }] =
+      await Promise.all([
+        supabase
+          .from("bookings")
+          .select("start_time, end_time, status")
+          .eq("booking_date", dateStr)
+          .in("status", ["pending_payment", "awaiting_verification", "confirmed"]),
+        supabase
+          .from("blocked_slots")
+          .select("start_time, end_time, reason")
+          .eq("blocked_date", dateStr),
+      ]);
 
     if (bookingsError) throw bookingsError;
 
@@ -121,6 +128,7 @@ export async function GET(req: NextRequest) {
       intervalMinutes: hours.slot_interval_minutes,
       durationMinutes,
       existingBookings: bookings || [],
+      blockedSlots: blockedSlots || [],
     });
 
     return NextResponse.json({
