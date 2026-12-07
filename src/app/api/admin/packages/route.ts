@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json();
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const description = typeof body.description === "string" ? body.description.trim() : "";
+  const category = body.category === "tarot" ? "tarot" : "thai_astrology";
   const duration = Number(body.duration_minutes);
   const price = Number(body.price);
 
@@ -46,18 +47,32 @@ export async function POST(req: NextRequest) {
   }
 
   const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
+  const payload = {
+    name,
+    description: description.slice(0, 500),
+    category,
+    duration_minutes: Math.round(duration),
+    price,
+    is_active: true,
+    sort_order: Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 10,
+  };
+
+  let { data, error } = await supabase
     .from("packages")
-    .insert({
-      name,
-      description: description.slice(0, 500),
-      duration_minutes: Math.round(duration),
-      price,
-      is_active: true,
-      sort_order: Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 10,
-    })
+    .insert(payload)
     .select("*")
     .single();
+
+  // Backward compatibility if DB table hasn't added the `category` column yet
+  if (error && error.message?.includes("category")) {
+    const { category: _ignored, ...legacyPayload } = payload;
+    void _ignored;
+    ({ data, error } = await supabase
+      .from("packages")
+      .insert(legacyPayload)
+      .select("*")
+      .single());
+  }
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ package: data }, { status: 201 });
@@ -103,6 +118,9 @@ export async function PATCH(req: NextRequest) {
   }
   if (body.is_active !== undefined) {
     patch.is_active = Boolean(body.is_active);
+  }
+  if (body.category === "thai_astrology" || body.category === "tarot") {
+    patch.category = body.category;
   }
 
   const supabase = getSupabaseAdmin();

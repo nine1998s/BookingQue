@@ -5,10 +5,13 @@ export type BookingStatus =
   | "cancelled"
   | "expired";
 
+export type PackageCategory = "thai_astrology" | "tarot";
+
 export interface PackageItem {
   id: string;
   name: string;
   description: string;
+  category?: PackageCategory;
   duration_minutes: number;
   price: number;
   is_active: boolean;

@@ -12,12 +12,19 @@ create table if not exists public.packages (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   description text default '',
+  category text not null default 'thai_astrology'
+    check (category in ('thai_astrology', 'tarot')),
   duration_minutes integer not null default 60 check (duration_minutes > 0),
   price numeric(10, 2) not null default 0 check (price >= 0),
   is_active boolean not null default true,
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
 );
+
+-- รองรับการอัปเกรดตารางเดิมที่ยังไม่มีคอลัมน์ category
+alter table public.packages
+  add column if not exists category text not null default 'thai_astrology'
+  check (category in ('thai_astrology', 'tarot'));
 
 -- 2. ตารางเวลาทำการรายสัปดาห์ (Business Hours)
 -- day_of_week: 0 = อาทิตย์, 1 = จันทร์, ..., 6 = เสาร์
@@ -124,12 +131,14 @@ drop policy if exists "Public can view payment slips" on storage.objects;
 -- ============================================================
 -- Seed Data เริ่มต้น (สามารถแก้ไข/ลบได้ในหน้า /admin)
 -- ============================================================
-insert into public.packages (name, description, duration_minutes, price, is_active, sort_order)
+insert into public.packages (name, description, category, duration_minutes, price, is_active, sort_order)
 select * from (values
-  ('ดูดวงพื้นดวง + จรรายปี (โหราศาสตร์ไทย)', 'วิเคราะห์พื้นดวงชะตา การงาน การเงิน ความรัก สุขภาพ และแนวโน้มตลอด 1 ปีเต็ม พร้อมถาม-ตอบได้ไม่จำกัดในเวลา', 60, 999.00, true, 1),
-  ('ดูดวงเจาะลึกเฉพาะเรื่อง (30 นาที)', 'เจาะลึก 1-2 ประเด็นสำคัญ เช่น การงาน ย้ายงาน ความรัก หรือการลงทุน', 30, 599.00, true, 2),
-  ('วางฤกษ์มงคล (เปิดกิจการ / ขึ้นบ้านใหม่ / ออกรถ)', 'คำนวณฤกษ์มงคลเฉพาะบุคคลตามหลักโหราศาสตร์ไทย พร้อมคำแนะนำการเตรียมตัว', 45, 1490.00, true, 3)
-) as seed(name, description, duration_minutes, price, is_active, sort_order)
+  ('ดูดวงพื้นดวง + จรรายปี (โหราศาสตร์ไทย)', 'วิเคราะห์พื้นดวงชะตา การงาน การเงิน ความรัก สุขภาพ และแนวโน้มตลอด 1 ปีเต็ม พร้อมถาม-ตอบได้ไม่จำกัดในเวลา', 'thai_astrology', 60, 999.00, true, 1),
+  ('ดูดวงเจาะลึกเฉพาะเรื่อง (โหราศาสตร์ไทย)', 'เจาะลึก 1-2 ประเด็นสำคัญ เช่น การงาน ย้ายงาน ความรัก หรือการลงทุน ตามหลักดาวจร', 'thai_astrology', 30, 599.00, true, 2),
+  ('วางฤกษ์มงคล (เปิดกิจการ / ขึ้นบ้านใหม่ / ออกรถ)', 'คำนวณฤกษ์มงคลเฉพาะบุคคลตามหลักโหราศาสตร์ไทย พร้อมคำแนะนำการเตรียมตัว', 'thai_astrology', 45, 1490.00, true, 3),
+  ('เปิดไพ่ทาโรต์ 10 ใบ (Celtic Cross — ภาพรวมชีวิต)', 'เปิดไพ่ทาโรต์เจาะลึกภาพรวมปัจจุบัน อุปสรรค ความรัก การงาน และแนวทางตัดสินใจใน 3-6 เดือน', 'tarot', 45, 699.00, true, 4),
+  ('เปิดไพ่ทาโรต์ ถาม-ตอบเฉพาะเรื่อง (30 นาที)', 'เลือกเปิดไพ่เจาะประเด็นเร่งด่วน ความรัก ความสัมพันธ์ การงาน หรือทางเลือกที่กำลังลังเล', 'tarot', 30, 399.00, true, 5)
+) as seed(name, description, category, duration_minutes, price, is_active, sort_order)
 where not exists (select 1 from public.packages);
 
 insert into public.business_hours (day_of_week, is_open, open_time, close_time, slot_interval_minutes)

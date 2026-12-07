@@ -44,13 +44,13 @@ function buildBookingFlexMessage(booking: BookingRecord, title: string, footerNo
       header: {
         type: "box",
         layout: "vertical",
-        backgroundColor: "#1E1B4B",
+        backgroundColor: "#122118",
         paddingAll: "18px",
         contents: [
           {
             type: "text",
             text: shopName,
-            color: "#FDE68A",
+            color: "#D9C28C",
             size: "xs",
             weight: "bold",
           },
@@ -70,7 +70,7 @@ function buildBookingFlexMessage(booking: BookingRecord, title: string, footerNo
               {
                 type: "text",
                 text: `รหัสคิว: ${booking.booking_code}`,
-                color: "#E0E7FF",
+                color: "#B8D0BF",
                 size: "xs",
                 flex: 1,
               },
@@ -140,7 +140,7 @@ function buildBookingFlexMessage(booking: BookingRecord, title: string, footerNo
                     text: formatTimeRange(booking.start_time, booking.end_time),
                     size: "sm",
                     weight: "bold",
-                    color: "#1E1B4B",
+                    color: "#1B3B28",
                   },
                 ],
               },

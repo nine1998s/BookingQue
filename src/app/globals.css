@@ -4,8 +4,39 @@
   --font-sans: "Noto Sans Thai", "Sukhumvit Set", "Thonburi", ui-sans-serif, system-ui, sans-serif;
 }
 
+:root {
+  color-scheme: dark;
+}
+
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
+  background-color: #080b09;
+  color: #f3f6f4;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Custom subtle dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0d120f;
+}
+::-webkit-scrollbar-thumb {
+  background: #27392e;
+  border-radius: 9999px;
+}
+
+/* Ornamental thin frame inspired by payment card */
+.ornate-frame {
+  position: relative;
+  border: 1px solid rgba(111, 158, 123, 0.35);
+}
+.ornate-frame::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px solid rgba(111, 158, 123, 0.18);
+  border-radius: inherit;
+  pointer-events: none;
 }

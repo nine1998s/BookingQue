@@ -8,20 +8,57 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   Loader2,
   Sparkles,
   Upload,
   User,
   AlertCircle,
   ListChecks,
+  ZoomIn,
+  X,
 } from "lucide-react";
 import { useLiff } from "@/hooks/useLiff";
-import { BookingRecord, PackageItem, TimeSlot } from "@/lib/types";
+import { BookingRecord, PackageCategory, PackageItem, TimeSlot } from "@/lib/types";
 
 type Step = 1 | 2 | 3 | 4 | 5;
 type Tab = "book" | "my-bookings";
 
-function getUpcomingDates(days = 14): Array<{ dateStr: string; dayShort: string; dayNum: string; monthShort: string }> {
+const THAI_ASTRO_IMAGES = [
+  "/images/thai-astro-1.png",
+  "/images/thai-astro-2.png",
+  "/images/thai-astro-3.png",
+  "/images/thai-astro-4.png",
+];
+
+const TAROT_IMAGES = [
+  "/images/tarot-1.png",
+  "/images/tarot-2.jpg",
+  "/images/tarot-3.jpg",
+];
+
+const PAYMENT_QR_IMAGE = "/images/payment-qr.jpg";
+
+function resolvePackageCategory(pkg: PackageItem): PackageCategory {
+  if (pkg.category === "tarot" || pkg.category === "thai_astrology") {
+    return pkg.category;
+  }
+  const text = `${pkg.name} ${pkg.description}`.toLowerCase();
+  if (
+    text.includes("tarot") ||
+    text.includes("ทาโรต์") ||
+    text.includes("ทาโร่") ||
+    text.includes("ไพ่") ||
+    text.includes("ยิปซี")
+  ) {
+    return "tarot";
+  }
+  return "thai_astrology";
+}
+
+function getUpcomingDates(
+  days = 14
+): Array<{ dateStr: string; dayShort: string; dayNum: string; monthShort: string }> {
   const result = [];
   const now = new Date();
   for (let i = 0; i < days; i++) {
@@ -51,16 +88,43 @@ function formatThaiDate(dateStr: string): string {
 }
 
 function StatusBadge({ status }: { status: BookingRecord["status"] }) {
-  const styles: Record<BookingRecord["status"], { bg: string; text: string; label: string }> = {
-    pending_payment: { bg: "bg-slate-100", text: "text-slate-700", label: "รอชำระเงิน" },
-    awaiting_verification: { bg: "bg-amber-100", text: "text-amber-800", label: "รอตรวจสอบสลิป" },
-    confirmed: { bg: "bg-emerald-100", text: "text-emerald-800", label: "ยืนยันคิวแล้ว" },
-    cancelled: { bg: "bg-rose-100", text: "text-rose-800", label: "ยกเลิกแล้ว" },
-    expired: { bg: "bg-slate-100", text: "text-slate-400", label: "หมดเวลาชำระ" },
+  const styles: Record<BookingRecord["status"], { bg: string; text: string; border: string; label: string }> = {
+    pending_payment: {
+      bg: "bg-zinc-800/80",
+      text: "text-zinc-200",
+      border: "border-zinc-700",
+      label: "รอชำระเงิน",
+    },
+    awaiting_verification: {
+      bg: "bg-amber-950/70",
+      text: "text-amber-300",
+      border: "border-amber-700/60",
+      label: "รอตรวจสอบสลิป",
+    },
+    confirmed: {
+      bg: "bg-emerald-950/80",
+      text: "text-emerald-300",
+      border: "border-emerald-700/60",
+      label: "ยืนยันคิวแล้ว",
+    },
+    cancelled: {
+      bg: "bg-rose-950/70",
+      text: "text-rose-300",
+      border: "border-rose-800/60",
+      label: "ยกเลิกแล้ว",
+    },
+    expired: {
+      bg: "bg-zinc-900",
+      text: "text-zinc-500",
+      border: "border-zinc-800",
+      label: "หมดเวลาชำระ",
+    },
   };
   const s = styles[status] || styles.pending_payment;
   return (
-    <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${s.bg} ${s.text}`}>
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${s.bg} ${s.text} ${s.border}`}
+    >
       {s.label}
     </span>
   );
@@ -69,12 +133,13 @@ function StatusBadge({ status }: { status: BookingRecord["status"] }) {
 export default function BookingApp() {
   const { profile, idToken, ready, inClient, closeWindow } = useLiff();
   const shopName = process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา";
-  const promptPayId = process.env.NEXT_PUBLIC_PROMPTPAY_ID || "0812345678";
-  const bankAccountName = process.env.NEXT_PUBLIC_BANK_ACCOUNT_NAME || shopName;
-  const bankName = process.env.NEXT_PUBLIC_BANK_NAME || "พร้อมเพย์";
+  const promptPayId = process.env.NEXT_PUBLIC_PROMPTPAY_ID || "1953448161";
+  const bankAccountName = process.env.NEXT_PUBLIC_BANK_ACCOUNT_NAME || "พิชาญเมธ ไชยชะนาญ";
+  const bankName = process.env.NEXT_PUBLIC_BANK_NAME || "ธนาคารกสิกรไทย";
 
   const [tab, setTab] = useState<Tab>("book");
   const [step, setStep] = useState<Step>(1);
+  const [selectedCategory, setSelectedCategory] = useState<PackageCategory>("thai_astrology");
 
   // Data states
   const [packages, setPackages] = useState<PackageItem[]>([]);
@@ -103,6 +168,7 @@ export default function BookingApp() {
   const [activeBooking, setActiveBooking] = useState<BookingRecord | null>(null);
   const [slipFile, setSlipFile] = useState<File | null>(null);
   const [slipPreview, setSlipPreview] = useState<string | null>(null);
+  const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState<number>(900);
   const [lineNotified, setLineNotified] = useState<boolean>(false);
@@ -116,6 +182,21 @@ export default function BookingApp() {
     if (idToken) headers.Authorization = `Bearer ${idToken}`;
     return headers;
   }, [idToken]);
+
+  const categorizedPackages = useMemo(() => {
+    const thai_astrology: PackageItem[] = [];
+    const tarot: PackageItem[] = [];
+    for (const pkg of packages) {
+      if (resolvePackageCategory(pkg) === "tarot") {
+        tarot.push(pkg);
+      } else {
+        thai_astrology.push(pkg);
+      }
+    }
+    return { thai_astrology, tarot };
+  }, [packages]);
+
+  const visiblePackages = categorizedPackages[selectedCategory];
 
   // Prefill customer name from LINE profile once
   useEffect(() => {
@@ -338,31 +419,37 @@ export default function BookingApp() {
   const secs = String(secondsLeft % 60).padStart(2, "0");
 
   return (
-    <div className="mx-auto min-h-screen max-w-md bg-slate-50 shadow-sm flex flex-col">
-      {/* Header */}
-      <header className="bg-gradient-to-br from-indigo-950 via-indigo-900 to-slate-900 text-white px-5 pt-6 pb-5 rounded-b-3xl shadow-md">
-        <div className="flex items-center justify-between">
+    <div className="mx-auto min-h-screen max-w-md bg-[#0B0E0C] text-[#F3F6F4] border-x border-[#1C2821] shadow-2xl flex flex-col">
+      {/* Header — Obsidian Black & Forest Sage Green */}
+      <header className="relative overflow-hidden bg-gradient-to-br from-[#0B0E0C] via-[#132219] to-[#284231] text-white px-5 pt-6 pb-5 rounded-b-3xl border-b border-[#34523E]/60 shadow-lg">
+        {/* Subtle mystical zodiac glow */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-12 -top-12 w-44 h-44 rounded-full bg-[#4E7358]/20 blur-2xl"
+        />
+
+        <div className="relative flex items-center justify-between gap-2">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-amber-300 text-xs font-medium tracking-wide">
+            <div className="inline-flex items-center gap-1.5 text-[#D9C28C] text-[11px] font-semibold tracking-wider">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>ระบบจองคิวออนไลน์</span>
+              <span>ระบบจองคิวดูดวงออนไลน์</span>
             </div>
-            <h1 className="text-xl font-bold mt-0.5 tracking-tight">{shopName}</h1>
+            <h1 className="text-xl font-bold mt-0.5 tracking-tight text-[#F6F8F6]">{shopName}</h1>
           </div>
 
           {profile && (
-            <div className="flex items-center gap-2 bg-white/10 backdrop-blur-sm px-3 py-1.5 rounded-full">
+            <div className="flex items-center gap-2 bg-black/35 border border-[#4E7358]/40 backdrop-blur-sm px-3 py-1.5 rounded-full">
               {profile.pictureUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={profile.pictureUrl}
                   alt={profile.displayName}
-                  className="w-6 h-6 rounded-full object-cover border border-amber-300/60"
+                  className="w-6 h-6 rounded-full object-cover border border-[#8BB896]/60"
                 />
               ) : (
-                <User className="w-4 h-4 text-amber-200" />
+                <User className="w-4 h-4 text-[#9DC5A7]" />
               )}
-              <span className="text-xs font-medium max-w-[100px] truncate">
+              <span className="text-xs font-medium text-[#E4EDE6] max-w-[96px] truncate">
                 {profile.isMock ? "โหมดทดสอบ" : profile.displayName}
               </span>
             </div>
@@ -370,14 +457,14 @@ export default function BookingApp() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="mt-4 grid grid-cols-2 gap-2 bg-white/10 p-1 rounded-xl">
+        <div className="relative mt-4 grid grid-cols-2 gap-2 bg-black/40 border border-[#324D3B]/60 p-1 rounded-xl">
           <button
             type="button"
             onClick={() => setTab("book")}
             className={`py-2 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
               tab === "book"
-                ? "bg-amber-400 text-indigo-950 shadow-sm"
-                : "text-indigo-100 hover:bg-white/10"
+                ? "bg-[#4A6F55] text-white shadow-sm ring-1 ring-[#78A685]/50"
+                : "text-[#A7BDB0] hover:bg-white/5"
             }`}
           >
             <Calendar className="w-3.5 h-3.5" />
@@ -388,8 +475,8 @@ export default function BookingApp() {
             onClick={() => setTab("my-bookings")}
             className={`py-2 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
               tab === "my-bookings"
-                ? "bg-amber-400 text-indigo-950 shadow-sm"
-                : "text-indigo-100 hover:bg-white/10"
+                ? "bg-[#4A6F55] text-white shadow-sm ring-1 ring-[#78A685]/50"
+                : "text-[#A7BDB0] hover:bg-white/5"
             }`}
           >
             <ListChecks className="w-3.5 h-3.5" />
@@ -401,19 +488,19 @@ export default function BookingApp() {
       {/* Main Content */}
       <main className="flex-1 px-4 py-5">
         {!ready ? (
-          <div className="flex flex-col items-center justify-center py-20 text-slate-500">
-            <Loader2 className="w-8 h-8 animate-spin text-indigo-700 mb-3" />
+          <div className="flex flex-col items-center justify-center py-20 text-[#8EA696]">
+            <Loader2 className="w-8 h-8 animate-spin text-[#6F9E7B] mb-3" />
             <p className="text-sm">กำลังเชื่อมต่อ LINE...</p>
           </div>
         ) : tab === "my-bookings" ? (
           /* MY BOOKINGS TAB */
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">ประวัติการจองของคุณ</h2>
+              <h2 className="text-base font-bold text-[#F3F6F4]">ประวัติการจองของคุณ</h2>
               <button
                 type="button"
                 onClick={fetchMyBookings}
-                className="text-xs font-medium text-indigo-700 hover:underline"
+                className="text-xs font-medium text-[#8BB896] hover:underline"
               >
                 รีเฟรช
               </button>
@@ -421,16 +508,16 @@ export default function BookingApp() {
 
             {loadingMyBookings ? (
               <div className="py-12 flex justify-center">
-                <Loader2 className="w-6 h-6 animate-spin text-indigo-700" />
+                <Loader2 className="w-6 h-6 animate-spin text-[#6F9E7B]" />
               </div>
             ) : myBookings.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
-                <Calendar className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-medium text-slate-600">ยังไม่มีรายการจองคิว</p>
+              <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-8 text-center">
+                <Calendar className="w-10 h-10 text-[#3B5444] mx-auto mb-2" />
+                <p className="text-sm font-medium text-[#A9BEB0]">ยังไม่มีรายการจองคิว</p>
                 <button
                   type="button"
                   onClick={() => setTab("book")}
-                  className="mt-4 px-4 py-2 bg-indigo-900 text-white text-xs font-semibold rounded-xl"
+                  className="mt-4 px-5 py-2.5 bg-[#3D6048] hover:bg-[#4A7257] text-white text-xs font-semibold rounded-xl transition-colors"
                 >
                   เริ่มจองคิวเลย
                 </button>
@@ -439,30 +526,30 @@ export default function BookingApp() {
               myBookings.map((b) => (
                 <div
                   key={b.id}
-                  className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2"
+                  className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 space-y-2.5"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-mono font-semibold text-indigo-700">
+                    <span className="text-xs font-mono font-semibold text-[#D9C28C]">
                       {b.booking_code}
                     </span>
                     <StatusBadge status={b.status} />
                   </div>
-                  <p className="font-bold text-slate-900 text-sm">
+                  <p className="font-bold text-[#F3F6F4] text-sm">
                     {b.packages?.name || "แพ็กเกจดูดวง"}
                   </p>
-                  <div className="flex items-center gap-4 text-xs text-slate-600">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-[#A9BEB0]">
                     <span className="flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5 text-amber-600" />
+                      <Calendar className="w-3.5 h-3.5 text-[#D9C28C]" />
                       {formatThaiDate(b.booking_date)}
                     </span>
                     <span className="flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                      <Clock className="w-3.5 h-3.5 text-[#78A685]" />
                       {b.start_time.slice(0, 5)} - {b.end_time.slice(0, 5)} น.
                     </span>
                   </div>
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <span className="text-slate-500">ยอดชำระ</span>
-                    <span className="font-bold text-slate-900">
+                  <div className="pt-2 border-t border-[#1F2D24] flex items-center justify-between text-xs">
+                    <span className="text-[#879D8F]">ยอดชำระ</span>
+                    <span className="font-bold text-[#D9C28C]">
                       ฿{Number(b.total_price).toLocaleString("th-TH")}
                     </span>
                   </div>
@@ -479,7 +566,7 @@ export default function BookingApp() {
                           setStep(4);
                           setTab("book");
                         }}
-                        className="w-full mt-2 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-indigo-950 font-bold text-xs transition-colors"
+                        className="w-full mt-1 py-2.5 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white font-bold text-xs transition-colors"
                       >
                         ชำระเงิน / แนบสลิปต่อ
                       </button>
@@ -503,17 +590,17 @@ export default function BookingApp() {
                   <React.Fragment key={s.n}>
                     <div className="flex flex-col items-center gap-1">
                       <div
-                        className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-colors ${
+                        className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-colors border ${
                           step >= s.n
-                            ? "bg-indigo-900 text-amber-300"
-                            : "bg-slate-200 text-slate-500"
+                            ? "bg-[#3C5E46] border-[#78A685] text-[#F3EFE6]"
+                            : "bg-[#151C18] border-[#26362C] text-[#6B8073]"
                         }`}
                       >
                         {s.n}
                       </div>
                       <span
                         className={`text-[10px] font-medium ${
-                          step >= s.n ? "text-indigo-950" : "text-slate-400"
+                          step >= s.n ? "text-[#CFE0D4]" : "text-[#5D7064]"
                         }`}
                       >
                         {s.label}
@@ -522,7 +609,7 @@ export default function BookingApp() {
                     {idx < 3 && (
                       <div
                         className={`flex-1 h-0.5 mx-1 mb-4 ${
-                          step > s.n ? "bg-indigo-900" : "bg-slate-200"
+                          step > s.n ? "bg-[#5B8566]" : "bg-[#1E2B23]"
                         }`}
                       />
                     )}
@@ -532,67 +619,225 @@ export default function BookingApp() {
             )}
 
             {setupWarning && (
-              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-3.5 text-xs flex gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <div className="bg-amber-950/60 border border-amber-700/50 text-amber-200 rounded-2xl p-3.5 text-xs flex gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
                 <div>
                   <p className="font-bold">ยังตั้งค่า Supabase ไม่ครบ</p>
-                  <p className="mt-0.5 text-amber-800">{setupWarning}</p>
+                  <p className="mt-0.5 text-amber-200/80">{setupWarning}</p>
                 </div>
               </div>
             )}
 
             {errorMsg && (
-              <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl p-3.5 text-xs flex gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <div className="bg-rose-950/70 border border-rose-800/70 text-rose-200 rounded-2xl p-3.5 text-xs flex gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
                 <span>{errorMsg}</span>
               </div>
             )}
 
-            {/* STEP 1: SELECT PACKAGE */}
+            {/* STEP 1: SELECT CATEGORY & PACKAGE */}
             {step === 1 && (
-              <div className="space-y-3">
-                <h2 className="text-base font-bold text-slate-800">1. เลือกแพ็กเกจที่ต้องการ</h2>
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-base font-bold text-[#F3F6F4]">1. เลือกศาสตร์และแพ็กเกจดูดวง</h2>
+                  <p className="text-xs text-[#8CA394] mt-0.5">
+                    เลือกหมวดหมู่ศาสตร์ที่ต้องการเพื่อดูรายการแพ็กเกจ
+                  </p>
+                </div>
+
+                {/* Category Selector Cards (Thai Astrology vs Tarot) */}
+                <div className="grid grid-cols-2 gap-3">
+                  {/* Category 1: โหราศาสตร์ไทย */}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory("thai_astrology")}
+                    className={`group relative overflow-hidden rounded-2xl p-3 text-left transition-all border ${
+                      selectedCategory === "thai_astrology"
+                        ? "bg-gradient-to-b from-[#1A2F22] to-[#101A14] border-[#6F9E7B] ring-1 ring-[#6F9E7B]/50 shadow-lg shadow-[#1D3B28]/40"
+                        : "bg-[#121714] border-[#24332A] hover:border-[#3D5947] opacity-80"
+                    }`}
+                  >
+                    <div className="relative h-24 rounded-xl bg-gradient-to-br from-[#0B120E] via-[#17281E] to-[#243C2D] overflow-hidden flex items-center justify-center mb-2.5 border border-[#2C4234]/70">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/images/thai-astro-2.png"
+                        alt="จานลัคนาโหราศาสตร์ไทย"
+                        className="absolute -right-4 -bottom-4 w-20 h-20 object-contain opacity-35 group-hover:scale-105 transition-transform"
+                      />
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/images/thai-astro-1.png"
+                        alt="โหราศาสตร์ไทย"
+                        className="relative z-10 h-22 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.8)] group-hover:scale-105 transition-transform"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-[#F3F6F4]">โหราศาสตร์ไทย</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${
+                          selectedCategory === "thai_astrology"
+                            ? "bg-[#4A6F55] text-white"
+                            : "bg-[#1C2620] text-[#8CA394]"
+                        }`}
+                      >
+                        {categorizedPackages.thai_astrology.length}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-[#8CA394] mt-0.5 line-clamp-1">
+                      ผูกดวง • ลัคนา • วางฤกษ์
+                    </p>
+                  </button>
+
+                  {/* Category 2: Tarot */}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory("tarot")}
+                    className={`group relative overflow-hidden rounded-2xl p-3 text-left transition-all border ${
+                      selectedCategory === "tarot"
+                        ? "bg-gradient-to-b from-[#1A2F22] to-[#101A14] border-[#6F9E7B] ring-1 ring-[#6F9E7B]/50 shadow-lg shadow-[#1D3B28]/40"
+                        : "bg-[#121714] border-[#24332A] hover:border-[#3D5947] opacity-80"
+                    }`}
+                  >
+                    <div className="relative h-24 rounded-xl bg-[#0D1310] overflow-hidden flex items-center justify-center mb-2.5 border border-[#2C4234]/70">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/images/tarot-2.jpg"
+                        alt="ไพ่ทาโรต์"
+                        className="absolute inset-0 w-full h-full object-cover opacity-35 group-hover:scale-105 transition-transform"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0B120E] via-[#0B120E]/40 to-transparent" />
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/images/tarot-1.png"
+                        alt="Tarot"
+                        className="relative z-10 h-20 object-contain drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] group-hover:scale-105 transition-transform"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-[#F3F6F4]">Tarot (ไพ่ทาโรต์)</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${
+                          selectedCategory === "tarot"
+                            ? "bg-[#4A6F55] text-white"
+                            : "bg-[#1C2620] text-[#8CA394]"
+                        }`}
+                      >
+                        {categorizedPackages.tarot.length}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-[#8CA394] mt-0.5 line-clamp-1">
+                      เปิดไพ่เจาะลึก • ถาม-ตอบ
+                    </p>
+                  </button>
+                </div>
+
+                {/* Category Visual Showcase Strip (Images 2-5 for Thai Astro, Images 6-8 for Tarot) */}
+                <div className="ornate-frame rounded-2xl bg-gradient-to-br from-[#111A14] via-[#15221A] to-[#0E1410] p-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold text-[#D9C28C] tracking-wide">
+                      {selectedCategory === "thai_astrology"
+                        ? "ศาสตร์โหราศาสตร์ไทยโบราณ"
+                        : "ศาสตร์ไพ่ทาโรต์ & จักรราศี"}
+                    </span>
+                    <span className="text-[10px] text-[#8CA394]">
+                      {selectedCategory === "thai_astrology" ? "ผูกดวง • กระดานชนวน" : "Tarot Reading"}
+                    </span>
+                  </div>
+                  <div
+                    className={`grid gap-2 ${
+                      selectedCategory === "thai_astrology" ? "grid-cols-4" : "grid-cols-3"
+                    }`}
+                  >
+                    {(selectedCategory === "thai_astrology" ? THAI_ASTRO_IMAGES : TAROT_IMAGES).map(
+                      (src, idx) => (
+                        <div
+                          key={src}
+                          className="h-16 rounded-xl bg-[#0A0F0C] border border-[#283B2F] overflow-hidden flex items-center justify-center p-1"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={src}
+                            alt={
+                              selectedCategory === "thai_astrology"
+                                ? `โหราศาสตร์ไทย ${idx + 1}`
+                                : `ไพ่ทาโรต์ ${idx + 1}`
+                            }
+                            className={`w-full h-full ${
+                              src.endsWith(".png") ? "object-contain" : "object-cover rounded-lg"
+                            }`}
+                          />
+                        </div>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                {/* Package List */}
                 {loadingPackages ? (
                   <div className="py-12 flex justify-center">
-                    <Loader2 className="w-6 h-6 animate-spin text-indigo-700" />
+                    <Loader2 className="w-6 h-6 animate-spin text-[#6F9E7B]" />
                   </div>
-                ) : packages.length === 0 ? (
-                  <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">
-                    ยังไม่มีแพ็กเกจเปิดให้บริการ กรุณารันไฟล์ <code className="text-xs">supabase/schema.sql</code> ใน Supabase
+                ) : visiblePackages.length === 0 ? (
+                  <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-6 text-center space-y-2">
+                    <p className="text-sm font-semibold text-[#D6E3DA]">
+                      ยังไม่มีแพ็กเกจในหมวด{" "}
+                      {selectedCategory === "thai_astrology" ? "โหราศาสตร์ไทย" : "Tarot"}
+                    </p>
+                    <p className="text-xs text-[#839A8B]">
+                      แอดมินสามารถเพิ่มแพ็กเกจหมวดนี้ได้ที่หน้า <code className="text-[#9DC5A7]">/admin</code>
+                    </p>
                   </div>
                 ) : (
-                  packages.map((pkg) => (
-                    <button
-                      key={pkg.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPackage(pkg);
-                        setErrorMsg(null);
-                        setStep(2);
-                      }}
-                      className="w-full text-left bg-white hover:border-indigo-400 active:scale-[0.99] transition-all rounded-2xl border border-slate-200 p-4 shadow-xs"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <h3 className="font-bold text-slate-900 text-sm">{pkg.name}</h3>
-                          {pkg.description && (
-                            <p className="text-xs text-slate-500 leading-relaxed">
-                              {pkg.description}
-                            </p>
-                          )}
-                          <div className="inline-flex items-center gap-1 text-xs text-indigo-700 font-medium pt-1">
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>ระยะเวลา {pkg.duration_minutes} นาที</span>
+                  <div className="space-y-3">
+                    {visiblePackages.map((pkg, index) => {
+                      const imgSet =
+                        selectedCategory === "thai_astrology" ? THAI_ASTRO_IMAGES : TAROT_IMAGES;
+                      const thumb = imgSet[index % imgSet.length];
+                      const isPng = thumb.endsWith(".png");
+                      return (
+                        <button
+                          key={pkg.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPackage(pkg);
+                            setErrorMsg(null);
+                            setStep(2);
+                          }}
+                          className="w-full text-left bg-[#121714] hover:bg-[#16201A] hover:border-[#5D8769] active:scale-[0.99] transition-all rounded-2xl border border-[#24332A] p-3.5 shadow-sm flex items-start gap-3"
+                        >
+                          <div className="w-16 h-16 shrink-0 rounded-xl bg-gradient-to-br from-[#0C130F] to-[#1D3024] border border-[#2E4536] overflow-hidden flex items-center justify-center p-1">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={thumb}
+                              alt={pkg.name}
+                              className={`w-full h-full ${
+                                isPng ? "object-contain" : "object-cover rounded-lg"
+                              }`}
+                            />
                           </div>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <span className="text-base font-bold text-indigo-950">
-                            ฿{Number(pkg.price).toLocaleString("th-TH")}
-                          </span>
-                        </div>
-                      </div>
-                    </button>
-                  ))
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className="font-bold text-[#F3F6F4] text-sm leading-snug">
+                                {pkg.name}
+                              </h3>
+                              <span className="text-sm font-bold text-[#D9C28C] shrink-0">
+                                ฿{Number(pkg.price).toLocaleString("th-TH")}
+                              </span>
+                            </div>
+                            {pkg.description && (
+                              <p className="text-xs text-[#8FA697] leading-relaxed mt-1 line-clamp-2">
+                                {pkg.description}
+                              </p>
+                            )}
+                            <div className="inline-flex items-center gap-1 text-[11px] text-[#86B493] font-medium mt-2">
+                              <Clock className="w-3.5 h-3.5" />
+                              <span>ระยะเวลา {pkg.duration_minutes} นาที</span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
@@ -600,17 +845,18 @@ export default function BookingApp() {
             {/* STEP 2: SELECT DATE & TIME SLOT */}
             {step === 2 && selectedPackage && (
               <div className="space-y-4">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
+                    aria-label="ย้อนกลับไปเลือกแพ็กเกจ"
                     onClick={() => setStep(1)}
-                    className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600"
+                    className="p-2 rounded-xl bg-[#121714] border border-[#26382D] text-[#A9BEB0] hover:text-white"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <div>
-                    <h2 className="text-base font-bold text-slate-800">2. เลือกวันที่และช่วงเวลา</h2>
-                    <p className="text-xs text-slate-500">{selectedPackage.name}</p>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-[#F3F6F4]">2. เลือกวันที่และช่วงเวลา</h2>
+                    <p className="text-xs text-[#8CA394] truncate">{selectedPackage.name}</p>
                   </div>
                 </div>
 
@@ -625,15 +871,15 @@ export default function BookingApp() {
                         onClick={() => setSelectedDate(d.dateStr)}
                         className={`shrink-0 w-14 py-2.5 rounded-2xl border text-center transition-all ${
                           active
-                            ? "bg-indigo-900 border-indigo-900 text-white shadow-sm"
-                            : "bg-white border-slate-200 text-slate-700 hover:border-indigo-300"
+                            ? "bg-[#3C5E46] border-[#78A685] text-white shadow-md shadow-[#1D3B28]/50"
+                            : "bg-[#121714] border-[#24332A] text-[#C8D7CD] hover:border-[#4A6F55]"
                         }`}
                       >
-                        <div className={`text-[10px] ${active ? "text-amber-300" : "text-slate-400"}`}>
+                        <div className={`text-[10px] ${active ? "text-[#E6D5A9]" : "text-[#7A9183]"}`}>
                           {d.dayShort}
                         </div>
                         <div className="text-base font-bold my-0.5">{d.dayNum}</div>
-                        <div className={`text-[10px] ${active ? "text-indigo-200" : "text-slate-400"}`}>
+                        <div className={`text-[10px] ${active ? "text-[#CFE3D5]" : "text-[#7A9183]"}`}>
                           {d.monthShort}
                         </div>
                       </button>
@@ -642,43 +888,43 @@ export default function BookingApp() {
                 </div>
 
                 {/* Custom date input for dates further out */}
-                <div className="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3.5 py-2.5">
-                  <span className="text-xs font-medium text-slate-600">
-                    วันที่เลือก: <strong className="text-slate-900">{formatThaiDate(selectedDate)}</strong>
+                <div className="flex items-center justify-between bg-[#121714] border border-[#24332A] rounded-xl px-3.5 py-2.5">
+                  <span className="text-xs font-medium text-[#9DB3A5]">
+                    วันที่เลือก: <strong className="text-[#F3F6F4]">{formatThaiDate(selectedDate)}</strong>
                   </span>
                   <input
                     type="date"
                     value={selectedDate}
                     min={dates[0]?.dateStr}
                     onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-                    className="text-xs text-indigo-700 font-semibold bg-transparent outline-none"
+                    className="text-xs text-[#8BB896] font-semibold bg-transparent outline-none"
                   />
                 </div>
 
                 {/* Slots Grid */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-4">
                   <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-xs font-bold text-slate-700">ช่วงเวลาที่เปิดรับคิว</h3>
-                    <div className="flex items-center gap-3 text-[10px] text-slate-500">
+                    <h3 className="text-xs font-bold text-[#DCE7DF]">ช่วงเวลาที่เปิดรับคิว</h3>
+                    <div className="flex items-center gap-3 text-[10px] text-[#8CA394]">
                       <span className="flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500" /> ว่าง
+                        <span className="w-2 h-2 rounded-full bg-[#6F9E7B]" /> ว่าง
                       </span>
                       <span className="flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-slate-300" /> เต็ม/ปิด
+                        <span className="w-2 h-2 rounded-full bg-zinc-700" /> เต็ม/ปิด
                       </span>
                     </div>
                   </div>
 
                   {loadingSlots ? (
                     <div className="py-10 flex justify-center">
-                      <Loader2 className="w-6 h-6 animate-spin text-indigo-700" />
+                      <Loader2 className="w-6 h-6 animate-spin text-[#6F9E7B]" />
                     </div>
                   ) : closedReason ? (
-                    <div className="py-8 text-center text-sm text-slate-500">
+                    <div className="py-8 text-center text-sm text-[#8CA394]">
                       {closedReason} กรุณาเลือกวันอื่น
                     </div>
                   ) : slots.length === 0 ? (
-                    <div className="py-8 text-center text-sm text-slate-500">
+                    <div className="py-8 text-center text-sm text-[#8CA394]">
                       ไม่มีช่วงเวลาเปิดรับคิวในวันนี้
                     </div>
                   ) : (
@@ -693,10 +939,10 @@ export default function BookingApp() {
                             onClick={() => setSelectedSlot(slot)}
                             className={`py-2.5 px-2 rounded-xl border text-center transition-all ${
                               !slot.available
-                                ? "bg-slate-50 border-slate-100 text-slate-300 cursor-not-allowed line-through"
+                                ? "bg-[#0D110F] border-[#1A241E] text-[#45544B] cursor-not-allowed line-through"
                                 : isSelected
-                                ? "bg-indigo-900 border-indigo-900 text-amber-300 font-bold shadow-sm"
-                                : "bg-white border-emerald-200 text-slate-800 hover:border-indigo-500 font-medium"
+                                ? "bg-[#3C5E46] border-[#86B493] text-[#F3EFE6] font-bold shadow-sm"
+                                : "bg-[#151D18] border-[#2E4838] text-[#E3ECE6] hover:border-[#6F9E7B] font-medium"
                             }`}
                           >
                             <div className="text-xs">{slot.startTime} น.</div>
@@ -720,7 +966,7 @@ export default function BookingApp() {
                   type="button"
                   disabled={!selectedSlot}
                   onClick={() => setStep(3)}
-                  className="w-full py-3.5 rounded-2xl bg-indigo-900 disabled:bg-slate-300 text-white font-bold text-sm shadow-sm transition-colors"
+                  className="w-full py-3.5 rounded-2xl bg-[#4A6F55] hover:bg-[#588365] disabled:bg-[#1E2822] disabled:text-[#5B6E62] text-white font-bold text-sm shadow-sm transition-colors"
                 >
                   ถัดไป: กรอกข้อมูลผู้จอง
                 </button>
@@ -730,33 +976,34 @@ export default function BookingApp() {
             {/* STEP 3: CUSTOMER INFO */}
             {step === 3 && selectedPackage && selectedSlot && (
               <form onSubmit={handleCreateBooking} className="space-y-4">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
+                    aria-label="ย้อนกลับไปเลือกวันเวลา"
                     onClick={() => setStep(2)}
-                    className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600"
+                    className="p-2 rounded-xl bg-[#121714] border border-[#26382D] text-[#A9BEB0] hover:text-white"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <h2 className="text-base font-bold text-slate-800">3. กรอกข้อมูลผู้จอง</h2>
+                  <h2 className="text-base font-bold text-[#F3F6F4]">3. กรอกข้อมูลผู้จอง</h2>
                 </div>
 
                 {/* Booking Summary Card */}
-                <div className="bg-indigo-950 text-white rounded-2xl p-4 space-y-1.5">
-                  <div className="text-xs text-amber-300 font-semibold">สรุปรายการที่เลือก</div>
+                <div className="ornate-frame bg-gradient-to-br from-[#132219] to-[#0E1611] text-white rounded-2xl p-4 space-y-1.5">
+                  <div className="text-xs text-[#D9C28C] font-semibold">สรุปรายการที่เลือก</div>
                   <div className="font-bold text-sm">{selectedPackage.name}</div>
-                  <div className="text-xs text-indigo-200">
+                  <div className="text-xs text-[#A7BDB0]">
                     {formatThaiDate(selectedDate)} • {selectedSlot.startTime} - {selectedSlot.endTime} น.
                   </div>
-                  <div className="pt-2 border-t border-white/15 flex justify-between items-center">
-                    <span className="text-xs text-indigo-200">ค่าบริการ</span>
-                    <span className="text-base font-bold text-amber-300">
+                  <div className="pt-2 border-t border-white/10 flex justify-between items-center">
+                    <span className="text-xs text-[#A7BDB0]">ค่าบริการ</span>
+                    <span className="text-base font-bold text-[#D9C28C]">
                       ฿{Number(selectedPackage.price).toLocaleString("th-TH")}
                     </span>
                   </div>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5">
+                <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 space-y-3.5">
                   {/* Anti-bot honeypot field (hidden from real users) */}
                   <div className="hidden" aria-hidden="true">
                     <label htmlFor="website-field">Website</label>
@@ -771,7 +1018,7 @@ export default function BookingApp() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-1.5">
                       ชื่อ - นามสกุล / ชื่อเล่น *
                     </label>
                     <input
@@ -780,11 +1027,11 @@ export default function BookingApp() {
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
                       placeholder="เช่น คุณสมชาย"
-                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-700"
+                      className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3.5 py-2.5 text-sm text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-1.5">
                       เบอร์โทรศัพท์ติดต่อ *
                     </label>
                     <input
@@ -793,11 +1040,11 @@ export default function BookingApp() {
                       value={customerPhone}
                       onChange={(e) => setCustomerPhone(e.target.value)}
                       placeholder="08X-XXX-XXXX"
-                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-700"
+                      className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3.5 py-2.5 text-sm text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-1.5">
                       หมายเหตุ / ข้อมูลเพิ่มเติม (ไม่บังคับ)
                     </label>
                     <textarea
@@ -805,7 +1052,7 @@ export default function BookingApp() {
                       value={customerNote}
                       onChange={(e) => setCustomerNote(e.target.value)}
                       placeholder="เช่น วันเดือนปีเกิด เวลาตกฟาก หรือเรื่องที่อยากสอบถามเป็นพิเศษ"
-                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-700"
+                      className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3.5 py-2.5 text-sm text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
                     />
                   </div>
                 </div>
@@ -813,7 +1060,7 @@ export default function BookingApp() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-3.5 rounded-2xl bg-indigo-900 hover:bg-indigo-800 disabled:bg-slate-400 text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2"
+                  className="w-full py-3.5 rounded-2xl bg-[#4A6F55] hover:bg-[#588365] disabled:bg-[#24332A] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-colors"
                 >
                   {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
                   ยืนยันและไปหน้าชำระเงิน
@@ -821,55 +1068,97 @@ export default function BookingApp() {
               </form>
             )}
 
-            {/* STEP 4: PAYMENT */}
+            {/* STEP 4: PAYMENT WITH QR PAYMENT IMAGE */}
             {step === 4 && activeBooking && (
               <div className="space-y-4">
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-amber-900 text-xs font-semibold">
-                    <Clock className="w-4 h-4 text-amber-600" />
+                <div className="bg-[#18261D] border border-[#4A6F55]/70 rounded-2xl p-3.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-[#DCE8DF] text-xs font-semibold">
+                    <Clock className="w-4 h-4 text-[#D9C28C]" />
                     <span>ระบบล็อกคิวให้คุณแล้ว กรุณาชำระภายใน</span>
                   </div>
-                  <span className="font-mono font-bold text-sm text-amber-900 bg-amber-200/70 px-2.5 py-1 rounded-lg">
+                  <span className="font-mono font-bold text-sm text-[#E6D5A9] bg-black/40 border border-[#4A6F55]/50 px-2.5 py-1 rounded-lg">
                     {mins}:{secs}
                   </span>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-indigo-950 font-bold text-sm">
-                    <CreditCard className="w-4 h-4 text-amber-600" />
-                    <span>ข้อมูลการชำระเงิน ({bankName})</span>
+                {/* Payment Card + QR Payment Image */}
+                <div className="ornate-frame bg-[#121714] rounded-2xl p-4 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-[#F3F6F4] font-bold text-sm">
+                      <CreditCard className="w-4 h-4 text-[#D9C28C]" />
+                      <span>ช่องทางชำระค่าบริการ (QR Payment)</span>
+                    </div>
                   </div>
 
-                  <div className="bg-slate-50 rounded-xl p-3.5 space-y-2 border border-slate-200/80">
+                  {/* QR Image Showcase */}
+                  <div className="relative rounded-xl overflow-hidden border border-[#34523E] bg-black">
+                    <button
+                      type="button"
+                      onClick={() => setQrZoomOpen(true)}
+                      className="block w-full focus:outline-none group"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={PAYMENT_QR_IMAGE}
+                        alt="QR Code ชำระค่าบริการ"
+                        className="w-full h-auto object-cover group-hover:opacity-95 transition-opacity"
+                      />
+                    </button>
+                    <div className="flex items-center justify-between gap-2 bg-[#0D1410] px-3 py-2 border-t border-[#263B2E]">
+                      <button
+                        type="button"
+                        onClick={() => setQrZoomOpen(true)}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#A7C9B0] hover:text-white"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                        แตะเพื่อขยาย QR
+                      </button>
+                      <a
+                        href={PAYMENT_QR_IMAGE}
+                        download="payment-qr-bookingque.jpg"
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#D9C28C] hover:underline"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        บันทึกรูป QR
+                      </a>
+                    </div>
+                  </div>
+
+                  {/* Account details & Copy */}
+                  <div className="bg-[#0B0F0D] rounded-xl p-3.5 space-y-2 border border-[#223128]">
                     <div className="flex justify-between text-xs">
-                      <span className="text-slate-500">รหัสคิว</span>
-                      <span className="font-mono font-bold text-indigo-800">
+                      <span className="text-[#879D8F]">รหัสคิว</span>
+                      <span className="font-mono font-bold text-[#D9C28C]">
                         {activeBooking.booking_code}
                       </span>
                     </div>
                     <div className="flex justify-between text-xs">
-                      <span className="text-slate-500">ชื่อบัญชี</span>
-                      <span className="font-semibold text-slate-900">{bankAccountName}</span>
+                      <span className="text-[#879D8F]">ธนาคาร</span>
+                      <span className="font-semibold text-[#E8F0EA]">{bankName}</span>
+                    </div>
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#879D8F]">ชื่อบัญชี</span>
+                      <span className="font-semibold text-[#E8F0EA]">{bankAccountName}</span>
                     </div>
                     <div className="flex justify-between items-center text-xs">
-                      <span className="text-slate-500">เลขพร้อมเพย์ / บัญชี</span>
+                      <span className="text-[#879D8F]">เลขบัญชี</span>
                       <button
                         type="button"
                         onClick={handleCopyPromptPay}
-                        className="inline-flex items-center gap-1.5 font-mono font-bold text-indigo-900 bg-indigo-50 px-2.5 py-1 rounded-lg"
+                        className="inline-flex items-center gap-1.5 font-mono font-bold text-[#CFE4D5] bg-[#1C2D22] border border-[#3B5B46] px-2.5 py-1 rounded-lg hover:bg-[#243A2C]"
                       >
                         <span>{promptPayId}</span>
                         <Copy className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     {copied && (
-                      <p className="text-[11px] text-emerald-700 text-right font-medium">
+                      <p className="text-[11px] text-[#78C28B] text-right font-medium">
                         คัดลอกเลขบัญชีแล้ว
                       </p>
                     )}
-                    <div className="pt-2 border-t border-slate-200 flex justify-between items-center">
-                      <span className="text-xs font-semibold text-slate-700">ยอดที่ต้องโอน</span>
-                      <span className="text-lg font-bold text-indigo-950">
+                    <div className="pt-2 border-t border-[#1E2C23] flex justify-between items-center">
+                      <span className="text-xs font-semibold text-[#B6C9BC]">ยอดที่ต้องโอน</span>
+                      <span className="text-lg font-bold text-[#D9C28C]">
                         ฿{Number(activeBooking.total_price).toLocaleString("th-TH")}
                       </span>
                     </div>
@@ -877,25 +1166,30 @@ export default function BookingApp() {
 
                   {/* Slip Upload */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-2">
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-2">
                       อัปโหลดสลิปโอนเงิน *
                     </label>
-                    <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-indigo-500 rounded-2xl p-5 cursor-pointer bg-slate-50/70 transition-colors">
+                    <label className="flex flex-col items-center justify-center border-2 border-dashed border-[#34523E] hover:border-[#6F9E7B] rounded-2xl p-5 cursor-pointer bg-[#0B0F0D] transition-colors">
                       {slipPreview ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={slipPreview}
-                          alt="สลิปโอนเงิน"
-                          className="max-h-56 rounded-xl object-contain"
-                        />
+                        <div className="space-y-2 text-center">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={slipPreview}
+                            alt="สลิปโอนเงิน"
+                            className="max-h-56 rounded-xl object-contain mx-auto"
+                          />
+                          <span className="block text-[11px] text-[#8BB896]">
+                            แตะที่รูปเพื่อเปลี่ยนไฟล์สลิป
+                          </span>
+                        </div>
                       ) : (
                         <>
-                          <Upload className="w-7 h-7 text-indigo-700 mb-2" />
-                          <span className="text-xs font-semibold text-slate-700">
+                          <Upload className="w-7 h-7 text-[#78A685] mb-2" />
+                          <span className="text-xs font-semibold text-[#DCE7DF]">
                             แตะเพื่อเลือกรูปสลิปจากเครื่อง
                           </span>
-                          <span className="text-[11px] text-slate-400 mt-0.5">
-                            รองรับไฟล์ JPG, PNG
+                          <span className="text-[11px] text-[#778F80] mt-0.5">
+                            รองรับไฟล์ JPG, PNG, WebP (ไม่เกิน 5 MB)
                           </span>
                         </>
                       )}
@@ -910,14 +1204,14 @@ export default function BookingApp() {
                 </div>
 
                 {secondsLeft === 0 ? (
-                  <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-center space-y-3">
-                    <p className="text-xs font-semibold text-rose-800">
+                  <div className="bg-rose-950/60 border border-rose-800/60 rounded-2xl p-4 text-center space-y-3">
+                    <p className="text-xs font-semibold text-rose-200">
                       หมดเวลาชำระเงิน (15 นาที) แล้ว ระบบได้ปล่อยคิวนี้กลับสู่ระบบเรียบร้อย
                     </p>
                     <button
                       type="button"
                       onClick={resetBookingFlow}
-                      className="w-full py-3 rounded-xl bg-indigo-900 text-white font-bold text-xs"
+                      className="w-full py-3 rounded-xl bg-[#4A6F55] text-white font-bold text-xs"
                     >
                       เลือกวันและเวลาจองใหม่
                     </button>
@@ -927,7 +1221,7 @@ export default function BookingApp() {
                     type="button"
                     disabled={submitting}
                     onClick={handleSubmitPayment}
-                    className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2"
+                    className="w-full py-3.5 rounded-2xl bg-[#4A6F55] hover:bg-[#588365] disabled:bg-[#24332A] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-colors"
                   >
                     {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
                     แจ้งชำระเงินและรับการแจ้งเตือนทาง LINE
@@ -939,45 +1233,45 @@ export default function BookingApp() {
             {/* STEP 5: SUCCESS TICKET */}
             {step === 5 && activeBooking && (
               <div className="space-y-4">
-                <div className="bg-white rounded-3xl border border-slate-200 p-6 text-center shadow-sm space-y-3">
-                  <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                <div className="ornate-frame bg-[#121714] rounded-3xl p-6 text-center shadow-lg space-y-3.5">
+                  <div className="w-14 h-14 rounded-full bg-[#1D3525] border border-[#5D8769] text-[#84C995] flex items-center justify-center mx-auto">
                     <CheckCircle2 className="w-8 h-8" />
                   </div>
-                  <h2 className="text-lg font-bold text-slate-900">
+                  <h2 className="text-lg font-bold text-[#F3F6F4]">
                     บันทึกการจองเรียบร้อยแล้ว
                   </h2>
-                  <p className="text-xs text-slate-500 leading-relaxed">
+                  <p className="text-xs text-[#9BB2A3] leading-relaxed">
                     {lineNotified
                       ? "ระบบได้ส่งการ์ดยืนยันการจองไปยังแชท LINE OA ของคุณเรียบร้อยแล้ว"
                       : "ทางร้านได้รับข้อมูลการจองและสลิปแล้ว เมื่อแอดมินตรวจสอบเรียบร้อย ระบบจะแจ้งเตือนกลับทางแชท LINE OA ทันที"}
                   </p>
 
-                  <div className="bg-slate-50 rounded-2xl p-4 text-left space-y-2 border border-slate-200/80 text-xs">
+                  <div className="bg-[#0B0F0D] rounded-2xl p-4 text-left space-y-2 border border-[#223128] text-xs">
                     <div className="flex justify-between">
-                      <span className="text-slate-500">รหัสคิว</span>
-                      <span className="font-mono font-bold text-indigo-900">
+                      <span className="text-[#879D8F]">รหัสคิว</span>
+                      <span className="font-mono font-bold text-[#D9C28C]">
                         {activeBooking.booking_code}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">สถานะ</span>
+                    <div className="flex justify-between items-center">
+                      <span className="text-[#879D8F]">สถานะ</span>
                       <StatusBadge status={activeBooking.status} />
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">แพ็กเกจ</span>
-                      <span className="font-semibold text-slate-900 text-right max-w-[60%]">
+                      <span className="text-[#879D8F]">แพ็กเกจ</span>
+                      <span className="font-semibold text-[#F3F6F4] text-right max-w-[60%]">
                         {activeBooking.packages?.name}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">วันนัดหมาย</span>
-                      <span className="font-semibold text-slate-900">
+                      <span className="text-[#879D8F]">วันนัดหมาย</span>
+                      <span className="font-semibold text-[#F3F6F4]">
                         {formatThaiDate(activeBooking.booking_date)}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">ช่วงเวลา</span>
-                      <span className="font-semibold text-indigo-900">
+                      <span className="text-[#879D8F]">ช่วงเวลา</span>
+                      <span className="font-semibold text-[#9DC5A7]">
                         {activeBooking.start_time.slice(0, 5)} -{" "}
                         {activeBooking.end_time.slice(0, 5)} น.
                       </span>
@@ -989,7 +1283,7 @@ export default function BookingApp() {
                       <button
                         type="button"
                         onClick={closeWindow}
-                        className="w-full py-3 rounded-xl bg-indigo-900 text-white text-sm font-bold"
+                        className="w-full py-3 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-sm font-bold"
                       >
                         กลับไปหน้าแชท LINE OA
                       </button>
@@ -997,7 +1291,7 @@ export default function BookingApp() {
                     <button
                       type="button"
                       onClick={resetBookingFlow}
-                      className="w-full py-3 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
+                      className="w-full py-3 rounded-xl bg-[#1A241E] border border-[#2C3F33] text-[#CFE0D4] text-xs font-semibold hover:bg-[#223027]"
                     >
                       จองคิวเพิ่มอีกรายการ
                     </button>
@@ -1008,6 +1302,54 @@ export default function BookingApp() {
           </div>
         )}
       </main>
+
+      {/* QR Lightbox Zoom Modal */}
+      {qrZoomOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setQrZoomOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-md bg-[#111713] border border-[#3B5B46] rounded-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[#24352B]">
+              <span className="text-xs font-bold text-[#D9C28C]">QR Code ชำระค่าบริการ</span>
+              <button
+                type="button"
+                aria-label="ปิดหน้าต่าง"
+                onClick={() => setQrZoomOpen(false)}
+                className="p-1 rounded-lg text-[#A7BDB0] hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={PAYMENT_QR_IMAGE}
+              alt="QR Code ชำระค่าบริการขนาดเต็ม"
+              className="w-full h-auto object-contain"
+            />
+            <div className="p-3 bg-[#0C120E] flex items-center justify-between gap-2">
+              <a
+                href={PAYMENT_QR_IMAGE}
+                download="payment-qr-bookingque.jpg"
+                className="flex-1 py-2.5 rounded-xl bg-[#4A6F55] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                บันทึกรูป QR ลงเครื่อง
+              </a>
+              <button
+                type="button"
+                onClick={() => setQrZoomOpen(false)}
+                className="px-4 py-2.5 rounded-xl bg-[#1D2821] text-[#CFE0D4] text-xs font-semibold"
+              >
+                ปิด
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
