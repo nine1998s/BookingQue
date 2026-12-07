@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
@@ -67,7 +67,7 @@ function StatusBadge({ status }: { status: BookingRecord["status"] }) {
 }
 
 export default function BookingApp() {
-  const { profile, ready, inClient, closeWindow } = useLiff();
+  const { profile, idToken, ready, inClient, closeWindow } = useLiff();
   const shopName = process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา";
   const promptPayId = process.env.NEXT_PUBLIC_PROMPTPAY_ID || "0812345678";
   const bankAccountName = process.env.NEXT_PUBLIC_BANK_ACCOUNT_NAME || shopName;
@@ -93,8 +93,11 @@ export default function BookingApp() {
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerNote, setCustomerNote] = useState("");
+  const [honeypot, setHoneypot] = useState("");
+  const [formStartedAt, setFormStartedAt] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const hasPrefilledName = useRef(false);
 
   // Payment & result states
   const [activeBooking, setActiveBooking] = useState<BookingRecord | null>(null);
@@ -108,12 +111,33 @@ export default function BookingApp() {
   const [myBookings, setMyBookings] = useState<BookingRecord[]>([]);
   const [loadingMyBookings, setLoadingMyBookings] = useState(false);
 
-  // Prefill customer name from LINE profile
+  const authHeaders = useMemo<Record<string, string>>(() => {
+    const headers: Record<string, string> = {};
+    if (idToken) headers.Authorization = `Bearer ${idToken}`;
+    return headers;
+  }, [idToken]);
+
+  // Prefill customer name from LINE profile once
   useEffect(() => {
-    if (profile && !profile.isMock && !customerName) {
+    if (profile && !profile.isMock && !hasPrefilledName.current) {
+      hasPrefilledName.current = true;
       setCustomerName(profile.displayName);
     }
-  }, [profile, customerName]);
+  }, [profile]);
+
+  // Record when user enters Step 3 (anti-bot timing check)
+  useEffect(() => {
+    if (step === 3) {
+      setFormStartedAt(Date.now());
+    }
+  }, [step]);
+
+  // Clean up object URL on unmount or change
+  useEffect(() => {
+    return () => {
+      if (slipPreview) URL.revokeObjectURL(slipPreview);
+    };
+  }, [slipPreview]);
 
   // Load packages
   useEffect(() => {
@@ -181,13 +205,15 @@ export default function BookingApp() {
     if (!profile?.userId) return;
     setLoadingMyBookings(true);
     try {
-      const res = await fetch(`/api/bookings?lineUserId=${encodeURIComponent(profile.userId)}`);
+      const res = await fetch("/api/bookings", {
+        headers: authHeaders,
+      });
       const data = await res.json();
       setMyBookings(data.bookings || []);
     } finally {
       setLoadingMyBookings(false);
     }
-  }, [profile?.userId]);
+  }, [profile?.userId, authHeaders]);
 
   useEffect(() => {
     if (tab === "my-bookings" && profile?.userId) {
@@ -204,7 +230,10 @@ export default function BookingApp() {
     try {
       const res = await fetch("/api/bookings", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
         body: JSON.stringify({
           packageId: selectedPackage.id,
           bookingDate: selectedDate,
@@ -212,9 +241,10 @@ export default function BookingApp() {
           customerName,
           customerPhone,
           customerNote,
-          lineUserId: profile.userId,
           lineDisplayName: profile.displayName,
           linePictureUrl: profile.pictureUrl || "",
+          website: honeypot,
+          formStartedAt,
         }),
       });
       const data = await res.json();
@@ -237,6 +267,11 @@ export default function BookingApp() {
 
   const handleSlipChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] || null;
+    if (file && file.size > 5 * 1024 * 1024) {
+      setErrorMsg("ขนาดไฟล์สลิปต้องไม่เกิน 5 MB");
+      return;
+    }
+    setErrorMsg(null);
     setSlipFile(file);
     if (file) {
       setSlipPreview(URL.createObjectURL(file));
@@ -260,6 +295,7 @@ export default function BookingApp() {
 
       const res = await fetch(`/api/bookings/${activeBooking.id}/pay`, {
         method: "POST",
+        headers: authHeaders,
         body: formData,
       });
       const data = await res.json();
@@ -430,6 +466,24 @@ export default function BookingApp() {
                       ฿{Number(b.total_price).toLocaleString("th-TH")}
                     </span>
                   </div>
+                  {b.status === "pending_payment" &&
+                    b.hold_expires_at &&
+                    new Date(b.hold_expires_at).getTime() > Date.now() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveBooking(b);
+                          setSlipFile(null);
+                          setSlipPreview(null);
+                          setErrorMsg(null);
+                          setStep(4);
+                          setTab("book");
+                        }}
+                        className="w-full mt-2 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-indigo-950 font-bold text-xs transition-colors"
+                      >
+                        ชำระเงิน / แนบสลิปต่อ
+                      </button>
+                    )}
                 </div>
               ))
             )}
@@ -703,6 +757,19 @@ export default function BookingApp() {
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5">
+                  {/* Anti-bot honeypot field (hidden from real users) */}
+                  <div className="hidden" aria-hidden="true">
+                    <label htmlFor="website-field">Website</label>
+                    <input
+                      id="website-field"
+                      type="text"
+                      name="website"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      value={honeypot}
+                      onChange={(e) => setHoneypot(e.target.value)}
+                    />
+                  </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       ชื่อ - นามสกุล / ชื่อเล่น *
@@ -842,15 +909,30 @@ export default function BookingApp() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={submitting || secondsLeft === 0}
-                  onClick={handleSubmitPayment}
-                  className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2"
-                >
-                  {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                  แจ้งชำระเงินและรับการแจ้งเตือนทาง LINE
-                </button>
+                {secondsLeft === 0 ? (
+                  <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-center space-y-3">
+                    <p className="text-xs font-semibold text-rose-800">
+                      หมดเวลาชำระเงิน (15 นาที) แล้ว ระบบได้ปล่อยคิวนี้กลับสู่ระบบเรียบร้อย
+                    </p>
+                    <button
+                      type="button"
+                      onClick={resetBookingFlow}
+                      className="w-full py-3 rounded-xl bg-indigo-900 text-white font-bold text-xs"
+                    >
+                      เลือกวันและเวลาจองใหม่
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleSubmitPayment}
+                    className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2"
+                  >
+                    {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                    แจ้งชำระเงินและรับการแจ้งเตือนทาง LINE
+                  </button>
+                )}
               </div>
             )}
 

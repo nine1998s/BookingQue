@@ -113,16 +113,13 @@ create policy "Public can read blocked dates"
   using (true);
 
 -- ============================================================
--- Storage Bucket สำหรับเก็บสลิปโอนเงิน
+-- Storage Bucket สำหรับเก็บสลิปโอนเงิน (Private Bucket — ดูผ่าน Signed URL เท่านั้น)
 -- ============================================================
 insert into storage.buckets (id, name, public)
-values ('payment-slips', 'payment-slips', true)
-on conflict (id) do nothing;
+values ('payment-slips', 'payment-slips', false)
+on conflict (id) do update set public = false;
 
 drop policy if exists "Public can view payment slips" on storage.objects;
-create policy "Public can view payment slips"
-  on storage.objects for select
-  using (bucket_id = 'payment-slips');
 
 -- ============================================================
 -- Seed Data เริ่มต้น (สามารถแก้ไข/ลบได้ในหน้า /admin)

@@ -1,10 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
-import { verifyAdminPin } from "@/lib/admin-auth";
+import { verifyAdminRequest } from "@/lib/admin-auth";
+import { BookingRecord } from "@/lib/types";
+
+const SIGNED_URL_EXPIRES_SECONDS = 15 * 60; // 15 minutes
+
+function extractStoragePath(slipUrl: string): string | null {
+  if (!slipUrl) return null;
+  if (!slipUrl.startsWith("http://") && !slipUrl.startsWith("https://")) {
+    return slipUrl;
+  }
+  const marker = "/payment-slips/";
+  const idx = slipUrl.indexOf(marker);
+  if (idx !== -1) {
+    return decodeURIComponent(slipUrl.slice(idx + marker.length).split("?")[0]);
+  }
+  return null;
+}
 
 export async function GET(req: NextRequest) {
-  if (!verifyAdminPin(req)) {
-    return NextResponse.json({ error: "UNAUTHORIZED", message: "รหัสผ่านแอดมินไม่ถูกต้อง" }, { status: 401 });
+  if (!verifyAdminRequest(req)) {
+    return NextResponse.json(
+      { error: "UNAUTHORIZED", message: "กรุณาเข้าสู่ระบบแอดมินก่อน" },
+      { status: 401 }
+    );
   }
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "SUPABASE_NOT_CONFIGURED" }, { status: 503 });
@@ -37,7 +56,25 @@ export async function GET(req: NextRequest) {
     const { data, error } = await query;
     if (error) throw error;
 
-    return NextResponse.json({ bookings: data || [] });
+    const bookings = (data || []) as BookingRecord[];
+
+    // Resolve private slip paths into short-lived signed URLs for admin viewing
+    const resolved = await Promise.all(
+      bookings.map(async (b) => {
+        if (!b.slip_url) return b;
+        const objectPath = extractStoragePath(b.slip_url);
+        if (!objectPath) return b;
+        const { data: signed } = await supabase.storage
+          .from("payment-slips")
+          .createSignedUrl(objectPath, SIGNED_URL_EXPIRES_SECONDS);
+        return {
+          ...b,
+          slip_url: signed?.signedUrl || b.slip_url,
+        };
+      })
+    );
+
+    return NextResponse.json({ bookings: resolved });
   } catch (err) {
     console.error("[GET /api/admin/bookings]", err);
     return NextResponse.json({ error: "FAILED" }, { status: 500 });

@@ -5,6 +5,7 @@ import { LineProfile } from "@/lib/types";
 
 interface UseLiffReturn {
   profile: LineProfile | null;
+  idToken: string | null;
   ready: boolean;
   inClient: boolean;
   error: string | null;
@@ -19,6 +20,7 @@ const DEMO_PROFILE: LineProfile = {
 
 export function useLiff(): UseLiffReturn {
   const [profile, setProfile] = useState<LineProfile | null>(null);
+  const [idToken, setIdToken] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [inClient, setInClient] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +33,7 @@ export function useLiff(): UseLiffReturn {
       if (!liffId) {
         if (active) {
           setProfile(DEMO_PROFILE);
+          setIdToken(null);
           setReady(true);
         }
         return;
@@ -47,9 +50,10 @@ export function useLiff(): UseLiffReturn {
             liff.login();
             return;
           } else {
-            // Allow testing in external browser without forcing LINE login loop
+            // Allow viewing packages in external browser; API mutations will require LINE login in production
             if (active) {
               setProfile(DEMO_PROFILE);
+              setIdToken(null);
               setReady(true);
             }
             return;
@@ -57,8 +61,10 @@ export function useLiff(): UseLiffReturn {
         }
 
         const p = await liff.getProfile();
+        const token = liff.getIDToken();
         if (active) {
           setInClient(liff.isInClient());
+          setIdToken(token || null);
           setProfile({
             userId: p.userId,
             displayName: p.displayName,
@@ -72,6 +78,7 @@ export function useLiff(): UseLiffReturn {
         if (active) {
           setError("ไม่สามารถเชื่อมต่อ LINE LIFF ได้ กำลังใช้งานในโหมดทดสอบ");
           setProfile(DEMO_PROFILE);
+          setIdToken(null);
           setReady(true);
         }
       }
@@ -94,5 +101,5 @@ export function useLiff(): UseLiffReturn {
     }
   };
 
-  return { profile, ready, inClient, error, closeWindow };
+  return { profile, idToken, ready, inClient, error, closeWindow };
 }

@@ -1,7 +1,15 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
+import { enforceRateLimit } from "@/lib/security";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const limited = enforceRateLimit(req, {
+    namespace: "public-packages",
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (limited) return limited;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json(
       {

@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Loader2,
   Lock,
+  LogOut,
   Package,
   Plus,
   RefreshCw,
@@ -19,8 +20,10 @@ type AdminTab = "bookings" | "packages" | "blocked";
 
 export default function AdminPage() {
   const [pin, setPin] = useState("");
+  const [checkingSession, setCheckingSession] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>("bookings");
 
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
@@ -40,64 +43,111 @@ export default function AdminPage() {
   const [blockDate, setBlockDate] = useState("");
   const [blockReason, setBlockReason] = useState("วันหยุดร้าน");
 
-  const fetchAll = useCallback(
-    async (activePin: string) => {
-      setLoading(true);
+  // Check existing HttpOnly session cookie on mount
+  useEffect(() => {
+    let active = true;
+    async function checkSession() {
       try {
-        const headers = { "x-admin-pin": activePin };
-        const [bRes, pRes, dRes] = await Promise.all([
-          fetch(`/api/admin/bookings?status=${statusFilter}`, { headers }),
-          fetch("/api/admin/packages", { headers }),
-          fetch("/api/admin/blocked-dates", { headers }),
-        ]);
-
-        if (bRes.status === 401) {
-          setAuthenticated(false);
-          setAuthError("รหัส PIN ไม่ถูกต้อง");
-          return false;
+        const res = await fetch("/api/admin/auth");
+        const data = await res.json();
+        if (active && data.authenticated) {
+          setAuthenticated(true);
         }
-
-        const [bData, pData, dData] = await Promise.all([
-          bRes.json(),
-          pRes.json(),
-          dRes.json(),
-        ]);
-        setBookings(bData.bookings || []);
-        setPackages(pData.packages || []);
-        setBlockedDates(dData.blockedDates || []);
-        return true;
+      } catch {
+        // ignore
       } finally {
-        setLoading(false);
+        if (active) setCheckingSession(false);
       }
-    },
-    [statusFilter]
-  );
+    }
+    checkSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const fetchAll = useCallback(async () => {
+    setLoading(true);
+    setActionError(null);
+    try {
+      const [bRes, pRes, dRes] = await Promise.all([
+        fetch(`/api/admin/bookings?status=${statusFilter}`),
+        fetch("/api/admin/packages"),
+        fetch("/api/admin/blocked-dates"),
+      ]);
+
+      if (bRes.status === 401 || pRes.status === 401 || dRes.status === 401) {
+        setAuthenticated(false);
+        setAuthError("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+        return false;
+      }
+
+      const [bData, pData, dData] = await Promise.all([
+        bRes.json(),
+        pRes.json(),
+        dRes.json(),
+      ]);
+      setBookings(bData.bookings || []);
+      setPackages(pData.packages || []);
+      setBlockedDates(dData.blockedDates || []);
+      return true;
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter]);
 
   useEffect(() => {
-    if (authenticated && pin) {
-      fetchAll(pin);
+    if (authenticated) {
+      fetchAll();
     }
-  }, [authenticated, pin, statusFilter, fetchAll]);
+  }, [authenticated, statusFilter, fetchAll]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
-    const ok = await fetchAll(pin);
-    if (ok) setAuthenticated(true);
+    setLoading(true);
+    try {
+      const res = await fetch("/api/admin/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.message || "รหัส PIN ไม่ถูกต้อง");
+        return;
+      }
+      setPin("");
+      setAuthenticated(true);
+    } catch {
+      setAuthError("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/admin/auth", { method: "DELETE" });
+    setAuthenticated(false);
+    setBookings([]);
+    setPackages([]);
+    setBlockedDates([]);
   };
 
   const handleUpdateBooking = async (id: string, status: "confirmed" | "cancelled") => {
     setActionId(id);
+    setActionError(null);
     try {
-      await fetch(`/api/admin/bookings/${id}`, {
+      const res = await fetch(`/api/admin/bookings/${id}`, {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-pin": pin,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
-      await fetchAll(pin);
+      const data = await res.json();
+      if (!res.ok) {
+        setActionError(data.message || "ไม่สามารถอัปเดตสถานะคิวได้");
+        return;
+      }
+      await fetchAll();
     } finally {
       setActionId(null);
     }
@@ -106,9 +156,10 @@ export default function AdminPage() {
   const handleAddPackage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pkgName) return;
-    await fetch("/api/admin/packages", {
+    setActionError(null);
+    const res = await fetch("/api/admin/packages", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-admin-pin": pin },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         name: pkgName,
         description: pkgDesc,
@@ -116,39 +167,67 @@ export default function AdminPage() {
         price: Number(pkgPrice),
       }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setActionError(data.message || "ไม่สามารถเพิ่มแพ็กเกจได้");
+      return;
+    }
     setPkgName("");
     setPkgDesc("");
-    await fetchAll(pin);
+    await fetchAll();
   };
 
   const handleTogglePackage = async (pkg: PackageItem) => {
-    await fetch("/api/admin/packages", {
+    setActionError(null);
+    const res = await fetch("/api/admin/packages", {
       method: "PATCH",
-      headers: { "Content-Type": "application/json", "x-admin-pin": pin },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: pkg.id, is_active: !pkg.is_active }),
     });
-    await fetchAll(pin);
+    if (!res.ok) {
+      setActionError("ไม่สามารถอัปเดตสถานะแพ็กเกจได้");
+      return;
+    }
+    await fetchAll();
   };
 
   const handleAddBlockedDate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!blockDate) return;
-    await fetch("/api/admin/blocked-dates", {
+    setActionError(null);
+    const res = await fetch("/api/admin/blocked-dates", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-admin-pin": pin },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ blocked_date: blockDate, reason: blockReason }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setActionError(data.message || "ไม่สามารถเพิ่มวันหยุดได้");
+      return;
+    }
     setBlockDate("");
-    await fetchAll(pin);
+    await fetchAll();
   };
 
   const handleDeleteBlockedDate = async (id: string) => {
-    await fetch(`/api/admin/blocked-dates?id=${id}`, {
+    setActionError(null);
+    const res = await fetch(`/api/admin/blocked-dates?id=${id}`, {
       method: "DELETE",
-      headers: { "x-admin-pin": pin },
     });
-    await fetchAll(pin);
+    if (!res.ok) {
+      setActionError("ไม่สามารถลบวันหยุดได้");
+      return;
+    }
+    await fetchAll();
   };
+
+  if (checkingSession) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100">
+        <Loader2 className="w-7 h-7 animate-spin text-indigo-800" />
+      </div>
+    );
+  }
 
   if (!authenticated) {
     return (
@@ -177,14 +256,15 @@ export default function AdminPage() {
             type="password"
             value={pin}
             onChange={(e) => setPin(e.target.value)}
-            placeholder="กรอกรหัส PIN แอดมิน (ค่าเริ่มต้น 123456)"
+            placeholder="กรอกรหัส PIN แอดมิน"
+            autoComplete="current-password"
             className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm text-center tracking-widest outline-none focus:border-indigo-700"
           />
 
           <button
             type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-xl bg-indigo-900 text-white font-bold text-sm"
+            disabled={loading || !pin}
+            className="w-full py-3 rounded-xl bg-indigo-900 disabled:bg-slate-400 text-white font-bold text-sm"
           >
             {loading ? "กำลังตรวจสอบ..." : "เข้าสู่ระบบหลังบ้าน"}
           </button>
@@ -195,22 +275,42 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="bg-indigo-950 text-white px-6 py-4 flex items-center justify-between">
+      <header className="bg-indigo-950 text-white px-6 py-4 flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold">หลังบ้านจัดการคิว — {process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา"}</h1>
-          <p className="text-xs text-indigo-200">ยืนยันสลิปแล้วระบบจะส่ง Flex Message แจ้งลูกค้าทาง LINE OA อัตโนมัติ</p>
+          <h1 className="text-lg font-bold">
+            หลังบ้านจัดการคิว — {process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา"}
+          </h1>
+          <p className="text-xs text-indigo-200">
+            ยืนยันสลิปแล้วระบบจะส่ง Flex Message แจ้งลูกค้าทาง LINE OA อัตโนมัติ
+          </p>
         </div>
-        <button
-          type="button"
-          onClick={() => fetchAll(pin)}
-          className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 px-3 py-2 rounded-xl text-xs font-semibold"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          รีเฟรช
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => fetchAll()}
+            className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 px-3 py-2 rounded-xl text-xs font-semibold"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            รีเฟรช
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex items-center gap-1.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 px-3 py-2 rounded-xl text-xs font-semibold"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            ออก
+          </button>
+        </div>
       </header>
 
       <div className="max-w-5xl mx-auto p-6 space-y-6">
+        {actionError && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl p-3.5 text-xs font-medium">
+            {actionError}
+          </div>
+        )}
+
         {/* Tabs */}
         <div className="flex gap-2 border-b border-slate-200 pb-3">
           {[
@@ -243,6 +343,7 @@ export default function AdminPage() {
                 { v: "confirmed", l: "ยืนยันแล้ว" },
                 { v: "pending_payment", l: "รอชำระเงิน" },
                 { v: "cancelled", l: "ยกเลิก" },
+                { v: "expired", l: "หมดเวลาชำระ" },
               ].map((f) => (
                 <button
                   key={f.v}
@@ -305,22 +406,24 @@ export default function AdminPage() {
                           ดูสลิป <ExternalLink className="w-3.5 h-3.5" />
                         </a>
                       )}
-                      {b.status !== "confirmed" && b.status !== "cancelled" && (
-                        <button
-                          type="button"
-                          disabled={actionId === b.id}
-                          onClick={() => handleUpdateBooking(b.id, "confirmed")}
-                          className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-                        >
-                          {actionId === b.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Check className="w-3.5 h-3.5" />
-                          )}
-                          ยืนยันคิว (แจ้ง LINE)
-                        </button>
-                      )}
-                      {b.status !== "cancelled" && (
+                      {b.status !== "confirmed" &&
+                        b.status !== "cancelled" &&
+                        b.status !== "expired" && (
+                          <button
+                            type="button"
+                            disabled={actionId === b.id}
+                            onClick={() => handleUpdateBooking(b.id, "confirmed")}
+                            className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                          >
+                            {actionId === b.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            ยืนยันคิว (แจ้ง LINE)
+                          </button>
+                        )}
+                      {b.status !== "cancelled" && b.status !== "expired" && (
                         <button
                           type="button"
                           disabled={actionId === b.id}
@@ -471,6 +574,7 @@ export default function AdminPage() {
                   </div>
                   <button
                     type="button"
+                    aria-label="ลบวันหยุด"
                     onClick={() => handleDeleteBlockedDate(d.id)}
                     className="p-2 rounded-lg text-rose-600 hover:bg-rose-50"
                   >

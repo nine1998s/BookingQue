@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { TimeSlot } from "./types";
 
 export function timeToMinutes(t: string): number {
@@ -13,22 +14,26 @@ export function minutesToTime(totalMinutes: number): string {
 
 export function generateBookingCode(dateStr: string): string {
   const compact = dateStr.replace(/-/g, "").slice(2); // YYMMDD
-  const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
+  const rand = crypto.randomBytes(3).toString("hex").toUpperCase(); // 6 hex chars (16.7M combinations)
   return `AKH-${compact}-${rand}`;
 }
 
 export function getBangkokNow(): { dateStr: string; minutesNow: number } {
-  const now = new Date();
-  const bangkok = new Date(
-    now.toLocaleString("en-US", { timeZone: "Asia/Bangkok" })
-  );
-  const y = bangkok.getFullYear();
-  const m = String(bangkok.getMonth() + 1).padStart(2, "0");
-  const d = String(bangkok.getDate()).padStart(2, "0");
-  return {
-    dateStr: `${y}-${m}-${d}`,
-    minutesNow: bangkok.getHours() * 60 + bangkok.getMinutes(),
-  };
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || "00";
+  const dateStr = `${get("year")}-${get("month")}-${get("day")}`;
+  const minutesNow = Number(get("hour")) * 60 + Number(get("minute"));
+
+  return { dateStr, minutesNow };
 }
 
 export function buildAvailableSlots(params: {

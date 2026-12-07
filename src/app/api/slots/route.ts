@@ -1,8 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
-import { buildAvailableSlots } from "@/lib/slots";
+import { buildAvailableSlots, getBangkokNow } from "@/lib/slots";
+import { enforceRateLimit } from "@/lib/security";
+
+const MAX_ADVANCE_DAYS = 180;
 
 export async function GET(req: NextRequest) {
+  const limited = enforceRateLimit(req, {
+    namespace: "public-slots",
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (limited) return limited;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json(
       { error: "SUPABASE_NOT_CONFIGURED", message: "ยังไม่ได้ตั้งค่า Supabase" },
@@ -19,6 +29,22 @@ export async function GET(req: NextRequest) {
       { error: "INVALID_DATE", message: "กรุณาระบุวันที่ในรูปแบบ YYYY-MM-DD" },
       { status: 400 }
     );
+  }
+
+  const { dateStr: todayStr } = getBangkokNow();
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const targetDate = new Date(y, m - 1, d);
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const todayDate = new Date(ty, tm - 1, td);
+  const diffDays = Math.round((targetDate.getTime() - todayDate.getTime()) / (24 * 60 * 60 * 1000));
+
+  if (Number.isNaN(targetDate.getTime()) || diffDays < 0 || diffDays > MAX_ADVANCE_DAYS) {
+    return NextResponse.json({
+      date: dateStr,
+      closed: true,
+      reason: diffDays < 0 ? "ไม่สามารถจองย้อนหลังได้" : `เปิดรับจองล่วงหน้าไม่เกิน ${MAX_ADVANCE_DAYS} วัน`,
+      slots: [],
+    });
   }
 
   try {
@@ -48,8 +74,7 @@ export async function GET(req: NextRequest) {
     }
 
     // 3. Check business hours for this day of week
-    const [y, m, d] = dateStr.split("-").map(Number);
-    const dayOfWeek = new Date(y, m - 1, d).getDay();
+    const dayOfWeek = targetDate.getDay();
 
     const { data: hours } = await supabase
       .from("business_hours")
@@ -73,6 +98,7 @@ export async function GET(req: NextRequest) {
         .from("packages")
         .select("duration_minutes")
         .eq("id", packageId)
+        .eq("is_active", true)
         .maybeSingle();
       if (pkg?.duration_minutes) {
         durationMinutes = pkg.duration_minutes;
