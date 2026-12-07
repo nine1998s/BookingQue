@@ -110,6 +110,12 @@ function StatusBadge({ status }: { status: BookingRecord["status"] }) {
       border: "border-emerald-700/60",
       label: "ยืนยันคิวแล้ว",
     },
+    completed: {
+      bg: "bg-sky-950/80",
+      text: "text-sky-300",
+      border: "border-sky-700/60",
+      label: "ดูดวงเสร็จสิ้น",
+    },
     cancelled: {
       bg: "bg-rose-950/70",
       text: "text-rose-300",

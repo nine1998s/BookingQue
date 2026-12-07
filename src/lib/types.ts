@@ -2,6 +2,7 @@ export type BookingStatus =
   | "pending_payment"
   | "awaiting_verification"
   | "confirmed"
+  | "completed"
   | "cancelled"
   | "expired";
 

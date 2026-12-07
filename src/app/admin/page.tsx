@@ -1,11 +1,14 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Calendar,
   CalendarOff,
   Check,
+  CheckCircle2,
   Clock,
   ExternalLink,
+  History,
   Link2,
   Loader2,
   Lock,
@@ -27,7 +30,10 @@ import {
   PackageItem,
 } from "@/lib/types";
 
-type AdminTab = "bookings" | "packages" | "hours" | "blocked";
+type AdminTab = "schedule" | "history" | "packages" | "hours" | "blocked";
+type ActiveFilter = "all" | "awaiting_verification" | "confirmed" | "pending_payment";
+type HistoryFilter = "all" | "completed" | "cancelled" | "expired";
+type DateQuickFilter = "all" | "today" | "tomorrow" | "custom";
 
 const THAI_DAYS = [
   "วันอาทิตย์",
@@ -38,6 +44,30 @@ const THAI_DAYS = [
   "วันศุกร์",
   "วันเสาร์",
 ];
+
+function getLocalDateStr(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatThaiDateHeading(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const formatted = new Date(y, m - 1, d).toLocaleDateString("th-TH", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+  const today = getLocalDateStr(0);
+  const tomorrow = getLocalDateStr(1);
+  if (dateStr === today) return `วันนี้ • ${formatted}`;
+  if (dateStr === tomorrow) return `พรุ่งนี้ • ${formatted}`;
+  return formatted;
+}
 
 function AdminStatusBadge({ status }: { status: BookingRecord["status"] }) {
   const styles: Record<BookingRecord["status"], { cls: string; label: string }> = {
@@ -52,6 +82,10 @@ function AdminStatusBadge({ status }: { status: BookingRecord["status"] }) {
     confirmed: {
       cls: "bg-emerald-950/80 text-emerald-300 border-emerald-700/60",
       label: "ยืนยันคิวแล้ว",
+    },
+    completed: {
+      cls: "bg-sky-950/80 text-sky-300 border-sky-700/60",
+      label: "ดูดวงเสร็จสิ้น",
     },
     cancelled: {
       cls: "bg-rose-950/70 text-rose-300 border-rose-800/60",
@@ -87,10 +121,14 @@ export default function AdminPage() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
-  const [tab, setTab] = useState<AdminTab>("bookings");
+  const [tab, setTab] = useState<AdminTab>("schedule");
 
-  const [bookings, setBookings] = useState<BookingRecord[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [allBookings, setAllBookings] = useState<BookingRecord[]>([]);
+  const [activeFilter, setActiveFilter] = useState<ActiveFilter>("all");
+  const [dateQuickFilter, setDateQuickFilter] = useState<DateQuickFilter>("all");
+  const [customDate, setCustomDate] = useState<string>(getLocalDateStr(0));
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
+
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [businessHours, setBusinessHours] = useState<BusinessHour[]>([]);
   const [savingHours, setSavingHours] = useState(false);
@@ -121,8 +159,79 @@ export default function AdminPage() {
 
   const showSuccess = (msg: string) => {
     setActionSuccess(msg);
-    setTimeout(() => setActionSuccess(null), 3500);
+    setTimeout(() => setActionSuccess(null), 4000);
   };
+
+  // Split bookings into Active Schedule vs Closed History
+  const activeBookings = useMemo(
+    () =>
+      allBookings
+        .filter((b) =>
+          ["awaiting_verification", "confirmed", "pending_payment"].includes(b.status)
+        )
+        .sort((a, b) =>
+          `${a.booking_date} ${a.start_time}`.localeCompare(
+            `${b.booking_date} ${b.start_time}`
+          )
+        ),
+    [allBookings]
+  );
+
+  const historyBookings = useMemo(
+    () =>
+      allBookings
+        .filter((b) => ["completed", "cancelled", "expired"].includes(b.status))
+        .sort((a, b) =>
+          `${b.booking_date} ${b.start_time}`.localeCompare(
+            `${a.booking_date} ${a.start_time}`
+          )
+        ),
+    [allBookings]
+  );
+
+  const filteredActiveBookings = useMemo(() => {
+    const today = getLocalDateStr(0);
+    const tomorrow = getLocalDateStr(1);
+
+    return activeBookings.filter((b) => {
+      if (activeFilter !== "all" && b.status !== activeFilter) return false;
+      if (dateQuickFilter === "today" && b.booking_date !== today) return false;
+      if (dateQuickFilter === "tomorrow" && b.booking_date !== tomorrow) return false;
+      if (dateQuickFilter === "custom" && customDate && b.booking_date !== customDate) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeBookings, activeFilter, dateQuickFilter, customDate]);
+
+  // Group filtered active bookings by date (chronological order)
+  const groupedSchedule = useMemo(() => {
+    const map = new Map<string, BookingRecord[]>();
+    for (const b of filteredActiveBookings) {
+      const list = map.get(b.booking_date) || [];
+      list.push(b);
+      map.set(b.booking_date, list);
+    }
+    return Array.from(map.entries()).sort(([d1], [d2]) => d1.localeCompare(d2));
+  }, [filteredActiveBookings]);
+
+  const filteredHistoryBookings = useMemo(() => {
+    if (historyFilter === "all") return historyBookings;
+    return historyBookings.filter((b) => b.status === historyFilter);
+  }, [historyBookings, historyFilter]);
+
+  const historyStats = useMemo(() => {
+    const completed = historyBookings.filter((b) => b.status === "completed");
+    const cancelled = historyBookings.filter((b) => b.status === "cancelled");
+    const expired = historyBookings.filter((b) => b.status === "expired");
+    const completedRevenue = completed.reduce((sum, b) => sum + Number(b.total_price || 0), 0);
+    return {
+      completedCount: completed.length,
+      cancelledCount: cancelled.length,
+      expiredCount: expired.length,
+      completedRevenue,
+    };
+  }, [historyBookings]);
 
   // Check existing HttpOnly session cookie on mount
   useEffect(() => {
@@ -151,7 +260,7 @@ export default function AdminPage() {
     setActionError(null);
     try {
       const [bRes, pRes, hRes, dRes, sRes] = await Promise.all([
-        fetch(`/api/admin/bookings?status=${statusFilter}`),
+        fetch("/api/admin/bookings?status=all"),
         fetch("/api/admin/packages"),
         fetch("/api/admin/business-hours"),
         fetch("/api/admin/blocked-dates"),
@@ -177,7 +286,7 @@ export default function AdminPage() {
         dRes.json(),
         sRes.json(),
       ]);
-      setBookings(bData.bookings || []);
+      setAllBookings(bData.bookings || []);
       setPackages(pData.packages || []);
       setBusinessHours(hData.businessHours || []);
       setBlockedDates(dData.blockedDates || []);
@@ -187,13 +296,13 @@ export default function AdminPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, []);
 
   useEffect(() => {
     if (authenticated) {
       fetchAll();
     }
-  }, [authenticated, statusFilter, fetchAll]);
+  }, [authenticated, fetchAll]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,7 +331,7 @@ export default function AdminPage() {
   const handleLogout = async () => {
     await fetch("/api/admin/auth", { method: "DELETE" });
     setAuthenticated(false);
-    setBookings([]);
+    setAllBookings([]);
     setPackages([]);
     setBusinessHours([]);
     setBlockedDates([]);
@@ -231,10 +340,16 @@ export default function AdminPage() {
 
   const handleUpdateBooking = async (
     b: BookingRecord,
-    status: "confirmed" | "cancelled"
+    status: "confirmed" | "completed" | "cancelled"
   ) => {
-    const label = status === "confirmed" ? "ยืนยันคิวและส่งแจ้งเตือน LINE" : "ยกเลิกคิวและแจ้งลูกค้า";
-    if (!window.confirm(`ต้องการ${label} สำหรับรหัส ${b.booking_code} (${b.customer_name}) ใช่หรือไม่?`)) {
+    const confirmCopy =
+      status === "confirmed"
+        ? `ต้องการยืนยันคิว + สร้างห้อง Google Meet และแจ้ง LINE ลูกค้าสำหรับ ${b.booking_code} (${b.customer_name}) ใช่หรือไม่?`
+        : status === "completed"
+        ? `ยืนยันปิดคิว (ดูดวงเสร็จสิ้น) สำหรับ ${b.booking_code} (${b.customer_name}) และย้ายไปหน้าประวัติใช่หรือไม่?`
+        : `ต้องการยกเลิกคิวและแจ้งลูกค้าสำหรับ ${b.booking_code} (${b.customer_name}) ใช่หรือไม่?`;
+
+    if (!window.confirm(confirmCopy)) {
       return;
     }
 
@@ -256,7 +371,9 @@ export default function AdminPage() {
           ? data.meetCreated
             ? `ยืนยันคิว ${b.booking_code} + สร้างห้อง Google Meet อัตโนมัติเรียบร้อยแล้ว`
             : `ยืนยันคิว ${b.booking_code} เรียบร้อยแล้ว`
-          : `ยกเลิกคิว ${b.booking_code} เรียบร้อยแล้ว`
+          : status === "completed"
+          ? `ปิดคิว ${b.booking_code} (ดูดวงเสร็จสิ้น) และย้ายไปแท็บประวัติแล้ว`
+          : `ยกเลิกคิว ${b.booking_code} และย้ายไปแท็บประวัติแล้ว`
       );
       await fetchAll();
     } finally {
@@ -499,7 +616,7 @@ export default function AdminPage() {
             หลังบ้านจัดการคิว — {process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา"}
           </h1>
           <p className="text-xs text-[#9BB4A3]">
-            ยืนยันสลิปแล้วระบบจะส่ง Flex Message แจ้งลูกค้าทาง LINE OA อัตโนมัติ
+            ตารางคิวเรียงตามวันเวลา • สร้าง Google Meet อัตโนมัติ • แยกประวัติคิวที่ปิดแล้ว
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -534,50 +651,355 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Tabs */}
+        {/* Navigation Tabs */}
         <div className="flex flex-wrap gap-2 border-b border-[#1E2B23] pb-3">
           {[
-            { id: "bookings", label: `รายการจอง (${bookings.length})` },
-            { id: "packages", label: `แพ็กเกจ (${packages.length})` },
-            { id: "hours", label: "เวลาเปิด–ปิดร้าน" },
+            {
+              id: "schedule",
+              label: `ตารางคิวตามวัน (${activeBookings.length})`,
+              icon: Calendar,
+            },
+            {
+              id: "history",
+              label: `ประวัติคิว (${historyBookings.length})`,
+              icon: History,
+            },
+            { id: "packages", label: `แพ็กเกจ (${packages.length})`, icon: Package },
+            { id: "hours", label: "เวลาเปิด–ปิดร้าน", icon: Clock },
             {
               id: "blocked",
               label: `วันหยุด & ปิดช่วงเวลา (${blockedDates.length + blockedSlots.length})`,
+              icon: CalendarOff,
             },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id as AdminTab)}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
-                tab === t.id
-                  ? "bg-[#4A6F55] text-white border border-[#78A685]/60"
-                  : "bg-[#121714] border border-[#24332A] text-[#9BB2A3] hover:bg-[#18221C]"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+          ].map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id as AdminTab)}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+                  tab === t.id
+                    ? "bg-[#4A6F55] text-white border border-[#78A685]/60"
+                    : "bg-[#121714] border border-[#24332A] text-[#9BB2A3] hover:bg-[#18221C]"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
         </div>
 
-        {/* BOOKINGS TAB */}
-        {tab === "bookings" && (
+        {/* TAB 1: DAILY SCHEDULE (ACTIVE BOOKINGS GROUPED BY DATE & SORTED BY TIME) */}
+        {tab === "schedule" && (
+          <div className="space-y-5">
+            {/* Filter Controls */}
+            <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 space-y-3">
+              {/* Date Quick Filter */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[#8CA394] mr-1">เลือกวัน:</span>
+                {[
+                  { v: "all", l: "ทุกวันที่มีคิว" },
+                  { v: "today", l: "วันนี้" },
+                  { v: "tomorrow", l: "พรุ่งนี้" },
+                  { v: "custom", l: "เลือกวันที่เอง" },
+                ].map((df) => (
+                  <button
+                    key={df.v}
+                    type="button"
+                    onClick={() => setDateQuickFilter(df.v as DateQuickFilter)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      dateQuickFilter === df.v
+                        ? "bg-[#4A6F55] text-white"
+                        : "bg-[#0B0F0D] border border-[#24332A] text-[#9BB2A3] hover:border-[#4A6F55]"
+                    }`}
+                  >
+                    {df.l}
+                  </button>
+                ))}
+                {dateQuickFilter === "custom" && (
+                  <input
+                    type="date"
+                    value={customDate}
+                    onChange={(e) => setCustomDate(e.target.value)}
+                    className="rounded-lg bg-[#0B0F0D] border border-[#3B5B46] px-2.5 py-1 text-xs text-white outline-none"
+                  />
+                )}
+              </div>
+
+              {/* Active Status Filter */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[#8CA394] mr-1">สถานะ:</span>
+                {[
+                  { v: "all", l: `ทั้งหมด (${activeBookings.length})` },
+                  {
+                    v: "awaiting_verification",
+                    l: `รอตรวจสลิป (${activeBookings.filter((b) => b.status === "awaiting_verification").length})`,
+                  },
+                  {
+                    v: "confirmed",
+                    l: `ยืนยันแล้ว (${activeBookings.filter((b) => b.status === "confirmed").length})`,
+                  },
+                  {
+                    v: "pending_payment",
+                    l: `รอชำระเงิน (${activeBookings.filter((b) => b.status === "pending_payment").length})`,
+                  },
+                ].map((f) => (
+                  <button
+                    key={f.v}
+                    type="button"
+                    onClick={() => setActiveFilter(f.v as ActiveFilter)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      activeFilter === f.v
+                        ? "bg-[#D9C28C] text-[#0B0E0C]"
+                        : "bg-[#0B0F0D] border border-[#24332A] text-[#9BB2A3] hover:border-[#4A6F55]"
+                    }`}
+                  >
+                    {f.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Schedule Grouped by Date */}
+            {groupedSchedule.length === 0 ? (
+              <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-12 text-center space-y-1">
+                <Calendar className="w-8 h-8 text-[#3A5344] mx-auto mb-2" />
+                <p className="text-sm font-semibold text-[#D6E3DA]">ไม่มีคิวค้างในเงื่อนไขนี้</p>
+                <p className="text-xs text-[#8CA394]">
+                  คิวที่ดูดวงเสร็จสิ้นหรือยกเลิกแล้วจะถูกย้ายไปเก็บในแท็บ &ldquo;ประวัติคิว&rdquo;
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {groupedSchedule.map(([dateStr, dayBookings]) => (
+                  <section key={dateStr} className="space-y-3">
+                    {/* Date Section Header */}
+                    <div className="flex items-center justify-between px-1">
+                      <h2 className="text-sm font-bold text-[#D9C28C] flex items-center gap-2">
+                        <Calendar className="w-4 h-4 text-[#8BB896]" />
+                        <span>{formatThaiDateHeading(dateStr)}</span>
+                      </h2>
+                      <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[#16241B] border border-[#2D4837] text-[#A8C9B2]">
+                        {dayBookings.length} คิว
+                      </span>
+                    </div>
+
+                    {/* Chronological Timeline Cards */}
+                    <div className="space-y-2.5">
+                      {dayBookings.map((b) => (
+                        <div
+                          key={b.id}
+                          className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 space-y-3"
+                        >
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div className="flex items-start gap-3.5">
+                              {/* Time Column */}
+                              <div className="shrink-0 w-24 rounded-xl bg-[#0B120E] border border-[#2A4033] px-2.5 py-2 text-center">
+                                <div className="font-mono text-sm font-bold text-[#9DD1AB]">
+                                  {b.start_time.slice(0, 5)}
+                                </div>
+                                <div className="text-[10px] text-[#7D9586]">
+                                  ถึง {b.end_time.slice(0, 5)} น.
+                                </div>
+                              </div>
+
+                              {/* Booking Info */}
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-mono text-xs font-bold text-[#D9C28C]">
+                                    {b.booking_code}
+                                  </span>
+                                  <AdminStatusBadge status={b.status} />
+                                  {b.meeting_url && (
+                                    <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[#192D21] border border-[#3B5E49] text-[#9DD1AB] font-semibold">
+                                      <Video className="w-3 h-3" /> มีห้อง Meet
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="font-bold text-sm text-[#F3F6F4]">
+                                  {b.packages?.name} —{" "}
+                                  <span className="text-[#D9C28C]">
+                                    ฿{Number(b.total_price).toLocaleString("th-TH")}
+                                  </span>
+                                </p>
+                                <p className="text-xs text-[#9BB2A3]">
+                                  ผู้จอง: <strong className="text-white">{b.customer_name}</strong> ({b.customer_phone})
+                                </p>
+                                {b.customer_note && (
+                                  <p className="text-xs text-[#8FA697] bg-[#0B0F0D] border border-[#1E2C23] rounded-lg px-2.5 py-1.5 mt-1">
+                                    หมายเหตุ: {b.customer_note}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Action Buttons */}
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {b.slip_url && (
+                                <a
+                                  href={b.slip_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#CFE4D5] text-xs font-semibold hover:bg-[#233429]"
+                                >
+                                  ดูสลิป <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+                              {b.meeting_url && (
+                                <a
+                                  href={b.meeting_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#203829] border border-[#4A7559] text-[#D9F0E0] text-xs font-semibold hover:bg-[#2A4936]"
+                                >
+                                  <Video className="w-3.5 h-3.5 text-[#D9C28C]" />
+                                  เข้าห้อง Meet
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingMeetId === b.id) {
+                                    setEditingMeetId(null);
+                                  } else {
+                                    setEditingMeetId(b.id);
+                                    setMeetUrlDraft(b.meeting_url || "");
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#141D18] border border-[#2C4034] text-[#B8CBBF] text-xs font-semibold hover:bg-[#1C2922]"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                {b.meeting_url ? "แก้ลิงก์" : "ใส่ลิงก์ Meet"}
+                              </button>
+
+                              {b.status !== "confirmed" && (
+                                <button
+                                  type="button"
+                                  disabled={actionId === b.id}
+                                  onClick={() => handleUpdateBooking(b, "confirmed")}
+                                  className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+                                >
+                                  {actionId === b.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  ยืนยันคิว (แจ้ง LINE)
+                                </button>
+                              )}
+
+                              {b.status === "confirmed" && (
+                                <button
+                                  type="button"
+                                  disabled={actionId === b.id}
+                                  onClick={() => handleUpdateBooking(b, "completed")}
+                                  className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-white text-xs font-bold"
+                                >
+                                  {actionId === b.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  จบคิว (Completed)
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={actionId === b.id}
+                                onClick={() => handleUpdateBooking(b, "cancelled")}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/50 text-rose-200 text-xs font-semibold"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                ยกเลิก
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Emergency Manual Meeting URL Editor */}
+                          {editingMeetId === b.id && (
+                            <div className="pt-3 border-t border-[#1E2C23] flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                              <input
+                                type="url"
+                                value={meetUrlDraft}
+                                onChange={(e) => setMeetUrlDraft(e.target.value)}
+                                placeholder="วางลิงก์ https://meet.google.com/xxx-xxxx-xxx หรือลิงก์ LINE Meeting"
+                                className="flex-1 rounded-xl bg-[#0B0F0D] border border-[#2F4638] px-3 py-2 text-xs text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
+                              />
+                              <div className="flex items-center gap-2 shrink-0">
+                                <a
+                                  href="https://meet.google.com/new"
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#D9C28C] text-xs font-semibold hover:bg-[#233429]"
+                                >
+                                  + สร้างห้อง Meet
+                                </a>
+                                <button
+                                  type="button"
+                                  disabled={actionId === b.id}
+                                  onClick={() => handleSaveMeetingUrl(b.id)}
+                                  className="px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+                                >
+                                  บันทึกลิงก์
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: HISTORY (COMPLETED / CANCELLED / EXPIRED SEPARATED BY CATEGORY) */}
+        {tab === "history" && (
           <div className="space-y-4">
+            {/* Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-[#121714] rounded-2xl border border-sky-900/60 p-4">
+                <div className="text-xs text-sky-300 font-semibold">ดูดวงเสร็จสิ้น (Completed)</div>
+                <div className="mt-1 flex items-baseline justify-between">
+                  <span className="text-2xl font-bold text-white">{historyStats.completedCount} คิว</span>
+                  <span className="text-sm font-bold text-[#D9C28C]">
+                    ฿{historyStats.completedRevenue.toLocaleString("th-TH")}
+                  </span>
+                </div>
+              </div>
+              <div className="bg-[#121714] rounded-2xl border border-rose-900/60 p-4">
+                <div className="text-xs text-rose-300 font-semibold">ยกเลิกแล้ว (Cancelled)</div>
+                <div className="mt-1 text-2xl font-bold text-white">
+                  {historyStats.cancelledCount} คิว
+                </div>
+              </div>
+              <div className="bg-[#121714] rounded-2xl border border-zinc-800 p-4">
+                <div className="text-xs text-zinc-400 font-semibold">หมดเวลาชำระ (Expired)</div>
+                <div className="mt-1 text-2xl font-bold text-zinc-300">
+                  {historyStats.expiredCount} คิว
+                </div>
+              </div>
+            </div>
+
+            {/* Category Filter Pills */}
             <div className="flex flex-wrap gap-2">
               {[
-                { v: "all", l: "ทั้งหมด" },
-                { v: "awaiting_verification", l: "รอตรวจสลิป" },
-                { v: "confirmed", l: "ยืนยันแล้ว" },
-                { v: "pending_payment", l: "รอชำระเงิน" },
-                { v: "cancelled", l: "ยกเลิก" },
-                { v: "expired", l: "หมดเวลาชำระ" },
+                { v: "all", l: `ทั้งหมด (${historyBookings.length})` },
+                { v: "completed", l: `ดูดวงเสร็จสิ้น (${historyStats.completedCount})` },
+                { v: "cancelled", l: `ยกเลิกแล้ว (${historyStats.cancelledCount})` },
+                { v: "expired", l: `หมดเวลาชำระ (${historyStats.expiredCount})` },
               ].map((f) => (
                 <button
                   key={f.v}
                   type="button"
-                  onClick={() => setStatusFilter(f.v)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    statusFilter === f.v
+                  onClick={() => setHistoryFilter(f.v as HistoryFilter)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    historyFilter === f.v
                       ? "bg-[#D9C28C] text-[#0B0E0C]"
                       : "bg-[#121714] border border-[#24332A] text-[#9BB2A3] hover:border-[#4A6F55]"
                   }`}
@@ -587,156 +1009,61 @@ export default function AdminPage() {
               ))}
             </div>
 
-            <div className="grid gap-3">
-              {bookings.length === 0 ? (
-                <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-10 text-center text-sm text-[#8CA394]">
-                  ไม่พบรายการจองในสถานะนี้
-                </div>
-              ) : (
-                bookings.map((b) => (
+            {/* History List */}
+            {filteredHistoryBookings.length === 0 ? (
+              <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-10 text-center text-sm text-[#8CA394]">
+                ยังไม่มีประวัติในหมวดนี้
+              </div>
+            ) : (
+              <div className="grid gap-3">
+                {filteredHistoryBookings.map((b) => (
                   <div
                     key={b.id}
-                    className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 space-y-3"
+                    className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
                   >
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-bold text-[#D9C28C]">
-                            {b.booking_code}
-                          </span>
-                          <AdminStatusBadge status={b.status} />
-                          {b.meeting_url && (
-                            <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[#192D21] border border-[#3B5E49] text-[#9DD1AB] font-semibold">
-                              <Video className="w-3 h-3" /> มีห้อง Meet แล้ว
-                            </span>
-                          )}
-                        </div>
-                        <p className="font-bold text-sm text-[#F3F6F4]">
-                          {b.packages?.name} —{" "}
-                          <span className="text-[#D9C28C]">
-                            ฿{Number(b.total_price).toLocaleString("th-TH")}
-                          </span>
-                        </p>
-                        <p className="text-xs text-[#A7BDB0]">
-                          วันที่ <strong className="text-white">{b.booking_date}</strong> เวลา{" "}
-                          <strong className="text-[#9DC5A7]">
-                            {b.start_time.slice(0, 5)} - {b.end_time.slice(0, 5)} น.
-                          </strong>
-                        </p>
-                        <p className="text-xs text-[#8FA697]">
-                          ผู้จอง: {b.customer_name} ({b.customer_phone})
-                          {b.customer_note ? ` • หมายเหตุ: ${b.customer_note}` : ""}
-                        </p>
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-bold text-[#D9C28C]">
+                          {b.booking_code}
+                        </span>
+                        <AdminStatusBadge status={b.status} />
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {b.slip_url && (
-                          <a
-                            href={b.slip_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#CFE4D5] text-xs font-semibold hover:bg-[#233429]"
-                          >
-                            ดูสลิป <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
-                        {b.meeting_url && (
-                          <a
-                            href={b.meeting_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#203829] border border-[#4A7559] text-[#D9F0E0] text-xs font-semibold hover:bg-[#2A4936]"
-                          >
-                            <Video className="w-3.5 h-3.5 text-[#D9C28C]" />
-                            เข้าห้อง Meet
-                          </a>
-                        )}
-                        {b.status !== "cancelled" && b.status !== "expired" && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (editingMeetId === b.id) {
-                                setEditingMeetId(null);
-                              } else {
-                                setEditingMeetId(b.id);
-                                setMeetUrlDraft(b.meeting_url || "");
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#141D18] border border-[#2C4034] text-[#B8CBBF] text-xs font-semibold hover:bg-[#1C2922]"
-                          >
-                            <Link2 className="w-3.5 h-3.5" />
-                            {b.meeting_url ? "แก้ลิงก์ห้อง" : "ใส่ลิงก์ Meet"}
-                          </button>
-                        )}
-                        {b.status !== "confirmed" &&
-                          b.status !== "cancelled" &&
-                          b.status !== "expired" && (
-                            <button
-                              type="button"
-                              disabled={actionId === b.id}
-                              onClick={() => handleUpdateBooking(b, "confirmed")}
-                              className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
-                            >
-                              {actionId === b.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Check className="w-3.5 h-3.5" />
-                              )}
-                              ยืนยันคิว (แจ้ง LINE)
-                            </button>
-                          )}
-                        {b.status !== "cancelled" && b.status !== "expired" && (
-                          <button
-                            type="button"
-                            disabled={actionId === b.id}
-                            onClick={() => handleUpdateBooking(b, "cancelled")}
-                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/50 text-rose-200 text-xs font-semibold"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            ยกเลิก
-                          </button>
-                        )}
-                      </div>
+                      <p className="font-bold text-sm text-[#F3F6F4]">
+                        {b.packages?.name} —{" "}
+                        <span className="text-[#D9C28C]">
+                          ฿{Number(b.total_price).toLocaleString("th-TH")}
+                        </span>
+                      </p>
+                      <p className="text-xs text-[#A7BDB0]">
+                        {formatThaiDateHeading(b.booking_date)} • เวลา{" "}
+                        <strong className="text-[#9DC5A7]">
+                          {b.start_time.slice(0, 5)} - {b.end_time.slice(0, 5)} น.
+                        </strong>
+                      </p>
+                      <p className="text-xs text-[#8FA697]">
+                        ผู้จอง: {b.customer_name} ({b.customer_phone})
+                        {b.customer_note ? ` • หมายเหตุ: ${b.customer_note}` : ""}
+                      </p>
                     </div>
 
-                    {/* Emergency Manual Meeting URL Editor */}
-                    {editingMeetId === b.id && (
-                      <div className="pt-3 border-t border-[#1E2C23] flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                        <input
-                          type="url"
-                          value={meetUrlDraft}
-                          onChange={(e) => setMeetUrlDraft(e.target.value)}
-                          placeholder="วางลิงก์ https://meet.google.com/xxx-xxxx-xxx หรือลิงก์ LINE Meeting"
-                          className="flex-1 rounded-xl bg-[#0B0F0D] border border-[#2F4638] px-3 py-2 text-xs text-white placeholder:text-[#5B7063] outline-none focus:border-[#6F9E7B]"
-                        />
-                        <div className="flex items-center gap-2 shrink-0">
-                          <a
-                            href="https://meet.google.com/new"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#D9C28C] text-xs font-semibold hover:bg-[#233429]"
-                          >
-                            + สร้างห้อง Meet
-                          </a>
-                          <button
-                            type="button"
-                            disabled={actionId === b.id}
-                            onClick={() => handleSaveMeetingUrl(b.id)}
-                            className="px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
-                          >
-                            บันทึกลิงก์
-                          </button>
-                        </div>
-                      </div>
+                    {b.slip_url && (
+                      <a
+                        href={b.slip_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#CFE4D5] text-xs font-semibold hover:bg-[#233429] shrink-0 w-fit"
+                      >
+                        ดูสลิป <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
                     )}
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {/* PACKAGES TAB */}
+        {/* TAB 3: PACKAGES */}
         {tab === "packages" && (
           <div className="grid md:grid-cols-2 gap-6">
             <form
@@ -861,7 +1188,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* BUSINESS HOURS TAB */}
+        {/* TAB 4: BUSINESS HOURS */}
         {tab === "hours" && (
           <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -870,7 +1197,7 @@ export default function AdminPage() {
                   <Clock className="w-4 h-4 text-[#D9C28C]" /> ตั้งค่าเวลาเปิด–ปิดร้านรายสัปดาห์
                 </h2>
                 <p className="text-xs text-[#8CA394] mt-0.5">
-                  กำหนดเวลาเปิดรับคิวและระยะห่างแต่ละรอบในแต่ละวัน (หากต้องการปิดเฉพาะบางชั่วโมงของวันใดวันหนึ่ง ไปที่แท็บ &ldquo;วันหยุด &amp; ปิดช่วงเวลา&rdquo;)
+                  กำหนดเวลาเปิดรับคิวและระยะห่างแต่ละรอบในแต่ละวัน
                 </p>
               </div>
               <button
@@ -963,10 +1290,10 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* BLOCKED DATES & BLOCKED TIME SLOTS TAB */}
+        {/* TAB 5: BLOCKED DATES & BLOCKED TIME SLOTS */}
         {tab === "blocked" && (
           <div className="space-y-8">
-            {/* Section 1: ปิดรับคิวเฉพาะช่วงเวลา (Specific Time Slots) */}
+            {/* Section 1: ปิดรับคิวเฉพาะช่วงเวลา */}
             <div className="space-y-4">
               <div>
                 <h2 className="font-bold text-base text-[#F3F6F4] flex items-center gap-2">
@@ -1073,7 +1400,7 @@ export default function AdminPage() {
 
             <hr className="border-[#1E2B23]" />
 
-            {/* Section 2: ปิดรับคิวทั้งวัน (Full-day Blocked Dates) */}
+            {/* Section 2: ปิดรับคิวทั้งวัน */}
             <div className="space-y-4">
               <h2 className="font-bold text-base text-[#F3F6F4] flex items-center gap-2">
                 <CalendarOff className="w-4 h-4 text-rose-400" /> ปิดรับคิวทั้งวัน (วันหยุดพิเศษ)

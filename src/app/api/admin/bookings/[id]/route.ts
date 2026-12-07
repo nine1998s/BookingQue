@@ -55,7 +55,7 @@ export async function PATCH(
       );
     }
 
-    if (hasStatus && !["confirmed", "cancelled"].includes(status)) {
+    if (hasStatus && !["confirmed", "completed", "cancelled"].includes(status)) {
       return NextResponse.json({ error: "INVALID_STATUS" }, { status: 400 });
     }
 
@@ -172,6 +172,18 @@ export async function PATCH(
       }
     }
 
+    if (status === "completed") {
+      if (currentBooking.status !== "confirmed") {
+        return NextResponse.json(
+          {
+            error: "INVALID_TRANSITION",
+            message: "สามารถปิดคิว (Completed) ได้เฉพาะคิวที่ยืนยันแล้วเท่านั้น",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     if (status === "cancelled" && currentBooking.google_event_id) {
       await deleteGoogleCalendarEvent(currentBooking.google_event_id);
       nextGoogleEventId = "";
@@ -215,10 +227,14 @@ export async function PATCH(
       meeting_url: nextMeetingUrl || (updated as BookingRecord).meeting_url || "",
     };
 
-    const lineResult = await notifyCustomerBooking(
-      recordForLine,
-      status === "confirmed" ? "confirmed" : "cancelled"
-    );
+    // Only send LINE push on confirmed or cancelled (not on completed, to avoid extra spam)
+    const lineResult =
+      status === "confirmed" || status === "cancelled"
+        ? await notifyCustomerBooking(
+            recordForLine,
+            status === "confirmed" ? "confirmed" : "cancelled"
+          )
+        : { ok: false, error: undefined };
 
     return NextResponse.json({
       booking: recordForLine,

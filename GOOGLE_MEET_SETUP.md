@@ -22,7 +22,9 @@ alter table public.bookings add column if not exists reminded_at timestamptz;
 
 1. เข้า [Google Cloud Console](https://console.cloud.google.com/) ด้วยบัญชี `9teenvis@gmail.com`
 2. สร้างโปรเจกต์ใหม่ชื่อ `BookingQue` (หรือเลือกโปรเจกต์ที่มีอยู่)
-3. ไปที่ **APIs & Services → Library** → ค้นหา **`Google Calendar API`** → กด **Enable**
+3. ไปที่ **APIs & Services → Library** → เปิดใช้งาน (**Enable**) ทั้ง 2 ตัวนี้:
+   - **`Google Calendar API`** (สร้างนัดหมายและห้อง Meet)
+   - **`Google Meet REST API`** (ตั้งค่าห้องเป็น `OPEN` ให้ลูกค้าเข้าห้องได้เลยไม่ต้องรอ Host กด Accept)
 4. ไปที่ **APIs & Services → OAuth consent screen**:
    - เลือก **External** → กรอกชื่อแอป `BookingQue` และอีเมล `9teenvis@gmail.com` → กด Save ผ่านทุกหน้าจนเสร็จ
    - **สำคัญมาก:** กดปุ่ม **Publish App** (เปลี่ยนจาก `Testing` เป็น **`In production`**) เพื่อให้ `Refresh Token` ไม่หมดอายุใน 7 วัน *(ไม่ต้องกด Verify App)*
@@ -40,7 +42,10 @@ alter table public.bookings add column if not exists reminded_at timestamptz;
 2. กดไอคอนรูปเฟือง ⚙️ มุมขวาบน → ติ๊กถูก **`Use your own OAuth credentials`**
 3. วาง **`OAuth Client ID`** และ **`OAuth Client secret`** ที่ได้จากส่วนที่ 2 แล้วปิดหน้าต่างเฟือง
 4. ในช่องฝั่งซ้าย **Step 1 Select & authorize APIs**:
-   - พิมพ์ค้นหาหรือวาง Scope นี้: `https://www.googleapis.com/auth/calendar.events`
+   - วาง Scope ทั้ง 2 ตัวนี้คั่นด้วยเว้นวรรค (เพื่อให้สร้างห้องและเปิดเข้าห้องอัตโนมัติไม่ต้องกด Accept):
+     ```
+     https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/meetings.space.settings
+     ```
    - กด **Authorize APIs** → ล็อกอินด้วย `9teenvis@gmail.com`
    - ถ้าขึ้นหน้าเตือน *"Google hasn't verified this app"* → กด **Advanced** → กด **Go to BookingQue (unsafe)** → กด **Allow**
 5. ใน **Step 2 Exchange authorization code for tokens**:

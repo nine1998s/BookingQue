@@ -2,6 +2,73 @@ import { BookingRecord } from "./types";
 
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GOOGLE_CALENDAR_BASE = "https://www.googleapis.com/calendar/v3";
+const GOOGLE_MEET_BASE = "https://meet.googleapis.com/v2";
+
+function extractMeetCode(meetingUrl: string): string | null {
+  try {
+    const u = new URL(meetingUrl);
+    if (!u.hostname.includes("meet.google.com")) return null;
+    const code = u.pathname.replace(/^\/+/, "").split("/")[0]?.trim();
+    return code || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort: sets Google Meet room accessType to OPEN so customers join directly
+ * without needing the host to click "Admit/Accept".
+ * Requires Google Meet REST API enabled + scope `meetings.space.settings` (gracefully skips if not enabled yet).
+ */
+async function setMeetSpaceOpenAccess(accessToken: string, meetingUrl: string): Promise<boolean> {
+  const code = extractMeetCode(meetingUrl);
+  if (!code) return false;
+
+  try {
+    // 1. Resolve canonical space resource name ("spaces/...") from meeting code
+    const getRes = await fetch(`${GOOGLE_MEET_BASE}/spaces/${encodeURIComponent(code)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+
+    if (!getRes.ok) {
+      // Usually 403 if Meet REST API or scope isn't enabled yet — fail gracefully
+      return false;
+    }
+
+    const space = (await getRes.json()) as { name?: string };
+    if (!space.name) return false;
+
+    // 2. Patch space config.accessType = "OPEN" (no knocking / admit required)
+    const patchRes = await fetch(
+      `${GOOGLE_MEET_BASE}/${space.name}?updateMask=config.accessType`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          config: {
+            accessType: "OPEN",
+          },
+        }),
+        cache: "no-store",
+      }
+    );
+
+    if (!patchRes.ok) {
+      const errText = await patchRes.text().catch(() => "");
+      console.warn("[Google Meet] Could not set OPEN access:", patchRes.status, errText);
+      return false;
+    }
+
+    return true;
+  } catch (err) {
+    console.warn("[Google Meet] OPEN access setup skipped:", err);
+    return false;
+  }
+}
 
 export function isGoogleCalendarConfigured(): boolean {
   return Boolean(
@@ -132,6 +199,11 @@ export async function createGoogleMeetEvent(
       (ep) => ep.entryPointType === "video" && ep.uri
     );
     const meetingUrl = data.hangoutLink || videoEntry?.uri || "";
+
+    // Attempt to set room to OPEN access (customers join directly without waiting for Accept/Admit)
+    if (meetingUrl) {
+      await setMeetSpaceOpenAccess(accessToken, meetingUrl);
+    }
 
     return {
       ok: true,

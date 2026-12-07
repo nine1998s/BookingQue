@@ -21,6 +21,8 @@ function statusBadge(status: BookingRecord["status"]): { label: string; color: s
   switch (status) {
     case "confirmed":
       return { label: "ยืนยันคิวแล้ว", color: "#15803D" };
+    case "completed":
+      return { label: "ดูดวงเสร็จสิ้น", color: "#0369A1" };
     case "awaiting_verification":
       return { label: "รอตรวจสอบสลิป", color: "#B45309" };
     case "cancelled":
@@ -51,7 +53,8 @@ function buildBookingFlexMessage(
     },
   ];
 
-  if (actionButton?.uri && /^https?:\/\//i.test(actionButton.uri)) {
+  const cleanButtonUri = actionButton?.uri?.trim() || "";
+  if (cleanButtonUri && /^https?:\/\//i.test(cleanButtonUri)) {
     footerContents.push({
       type: "button",
       style: "primary",
@@ -60,8 +63,8 @@ function buildBookingFlexMessage(
       margin: "md",
       action: {
         type: "uri",
-        label: actionButton.label.slice(0, 40),
-        uri: actionButton.uri,
+        label: actionButton!.label.slice(0, 40),
+        uri: cleanButtonUri,
       },
     });
   }
@@ -213,6 +216,32 @@ function buildBookingFlexMessage(
               },
             ],
           },
+          ...(cleanButtonUri && /^https?:\/\//i.test(cleanButtonUri)
+            ? [
+                { type: "separator", color: "#E2E8F0" },
+                {
+                  type: "box",
+                  layout: "vertical",
+                  spacing: "xs",
+                  contents: [
+                    { type: "text", text: "ลิงก์ห้องดูดวง (Google Meet)", size: "xs", color: "#64748B" },
+                    {
+                      type: "text",
+                      text: cleanButtonUri,
+                      size: "xs",
+                      color: "#15803D",
+                      weight: "bold",
+                      wrap: true,
+                      action: {
+                        type: "uri",
+                        label: "เปิดลิงก์ห้องดูดวง",
+                        uri: cleanButtonUri,
+                      },
+                    },
+                  ],
+                },
+              ]
+            : []),
           ...(booking.customer_note
             ? [
                 { type: "separator", color: "#E2E8F0" },
@@ -347,8 +376,9 @@ export async function notifyCustomerBooking(
 export async function notifyUpcomingReminder(
   booking: BookingRecord
 ): Promise<{ customerOk: boolean; adminOk: boolean }> {
-  const meetButton = booking.meeting_url
-    ? { label: "เข้าห้องดูดวง (Google Meet)", uri: booking.meeting_url }
+  const meetUrl = booking.meeting_url?.trim() || "";
+  const meetButton = meetUrl
+    ? { label: "เข้าห้องดูดวง (Google Meet)", uri: meetUrl }
     : undefined;
 
   const customerFlex = buildBookingFlexMessage(

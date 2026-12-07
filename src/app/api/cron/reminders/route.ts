@@ -4,6 +4,7 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
 import { getBangkokNow, timeToMinutes } from "@/lib/slots";
 import { notifyUpcomingReminder } from "@/lib/line";
 import { BookingRecord } from "@/lib/types";
+import { createGoogleMeetEvent, isGoogleCalendarConfigured } from "@/lib/google-calendar";
 
 const REMIND_WINDOW_MINUTES = 35;
 
@@ -80,8 +81,30 @@ export async function GET(req: NextRequest) {
 
       if (!claimed) continue;
 
-      await notifyUpcomingReminder(booking);
-      remindedCodes.push(booking.booking_code);
+      let bookingToNotify = booking;
+
+      // Ensure meeting_url exists before sending the 30-min reminder
+      if (!bookingToNotify.meeting_url?.trim() && isGoogleCalendarConfigured()) {
+        const meetRes = await createGoogleMeetEvent(bookingToNotify);
+        if (meetRes.ok && meetRes.meetingUrl) {
+          await supabase
+            .from("bookings")
+            .update({
+              meeting_url: meetRes.meetingUrl,
+              google_event_id: meetRes.eventId,
+            })
+            .eq("id", bookingToNotify.id);
+
+          bookingToNotify = {
+            ...bookingToNotify,
+            meeting_url: meetRes.meetingUrl,
+            google_event_id: meetRes.eventId,
+          };
+        }
+      }
+
+      await notifyUpcomingReminder(bookingToNotify);
+      remindedCodes.push(bookingToNotify.booking_code);
     }
 
     return NextResponse.json({
