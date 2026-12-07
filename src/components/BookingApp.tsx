@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import gsap from "gsap";
 import {
   Calendar,
   CheckCircle2,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { useLiff } from "@/hooks/useLiff";
 import { BookingRecord, PackageCategory, PackageItem, TimeSlot } from "@/lib/types";
+import PackageCard from "@/components/PackageCard";
 
 type Step = 1 | 2 | 3 | 4 | 5;
 type Tab = "book" | "my-bookings";
@@ -163,6 +165,8 @@ export default function BookingApp() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const hasPrefilledName = useRef(false);
+  const packageListRef = useRef<HTMLDivElement>(null);
+  const stepContentRef = useRef<HTMLDivElement>(null);
 
   // Payment & result states
   const [activeBooking, setActiveBooking] = useState<BookingRecord | null>(null);
@@ -219,6 +223,68 @@ export default function BookingApp() {
       if (slipPreview) URL.revokeObjectURL(slipPreview);
     };
   }, [slipPreview]);
+
+  // GSAP animation for package collection cards (stagger entrance + subtle 3D box levitation)
+  useEffect(() => {
+    if (tab !== "book" || step !== 1 || loadingPackages || !packageListRef.current) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        "[data-package-card]",
+        { opacity: 0, y: 24, scale: 0.97 },
+        {
+          opacity: 1,
+          y: 0,
+          scale: 1,
+          duration: 0.5,
+          stagger: 0.09,
+          ease: "power3.out",
+          clearProps: "transform",
+        }
+      );
+
+      gsap.fromTo(
+        "[data-package-box]",
+        { rotateY: -22, opacity: 0.4 },
+        {
+          rotateY: 0,
+          opacity: 1,
+          duration: 0.65,
+          stagger: 0.09,
+          ease: "power2.out",
+        }
+      );
+
+      gsap.to("[data-package-box]", {
+        y: -3,
+        duration: 2.5,
+        repeat: -1,
+        yoyo: true,
+        ease: "sine.inOut",
+        stagger: { each: 0.35, from: "start" },
+        delay: 0.6,
+      });
+    }, packageListRef);
+
+    return () => ctx.revert();
+  }, [tab, step, selectedCategory, loadingPackages, visiblePackages.length]);
+
+  // GSAP smooth transition when switching steps or tabs
+  useEffect(() => {
+    if (!stepContentRef.current) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        stepContentRef.current,
+        { opacity: 0, y: 12 },
+        { opacity: 1, y: 0, duration: 0.35, ease: "power2.out", clearProps: "transform" }
+      );
+    });
+
+    return () => ctx.revert();
+  }, [step, tab]);
 
   // Load packages
   useEffect(() => {
@@ -487,6 +553,7 @@ export default function BookingApp() {
 
       {/* Main Content */}
       <main className="flex-1 px-4 py-5">
+        <div ref={stepContentRef}>
         {!ready ? (
           <div className="flex flex-col items-center justify-center py-20 text-[#8EA696]">
             <Loader2 className="w-8 h-8 animate-spin text-[#6F9E7B] mb-3" />
@@ -772,7 +839,19 @@ export default function BookingApp() {
                   </div>
                 </div>
 
-                {/* Package List */}
+                {/* Collection Heading */}
+                <div className="flex items-center justify-between pt-1">
+                  <h3 className="text-sm font-bold text-[#F3E9D2]">
+                    {selectedCategory === "thai_astrology"
+                      ? "คอลเลกชันโหราศาสตร์ไทย"
+                      : "คอลเลกชันไพ่ทาโรต์"}
+                  </h3>
+                  <span className="text-[11px] text-[#8CA394]">
+                    {visiblePackages.length} แพ็กเกจ
+                  </span>
+                </div>
+
+                {/* Package List (3D Collector Box Cards + GSAP) */}
                 {loadingPackages ? (
                   <div className="py-12 flex justify-center">
                     <Loader2 className="w-6 h-6 animate-spin text-[#6F9E7B]" />
@@ -788,53 +867,24 @@ export default function BookingApp() {
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div ref={packageListRef} className="space-y-3.5">
                     {visiblePackages.map((pkg, index) => {
                       const imgSet =
                         selectedCategory === "thai_astrology" ? THAI_ASTRO_IMAGES : TAROT_IMAGES;
                       const thumb = imgSet[index % imgSet.length];
-                      const isPng = thumb.endsWith(".png");
                       return (
-                        <button
+                        <PackageCard
                           key={pkg.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedPackage(pkg);
+                          pkg={pkg}
+                          index={index}
+                          category={selectedCategory}
+                          imageSrc={thumb}
+                          onSelect={(chosen) => {
+                            setSelectedPackage(chosen);
                             setErrorMsg(null);
                             setStep(2);
                           }}
-                          className="w-full text-left bg-[#121714] hover:bg-[#16201A] hover:border-[#5D8769] active:scale-[0.99] transition-all rounded-2xl border border-[#24332A] p-3.5 shadow-sm flex items-start gap-3"
-                        >
-                          <div className="w-16 h-16 shrink-0 rounded-xl bg-gradient-to-br from-[#0C130F] to-[#1D3024] border border-[#2E4536] overflow-hidden flex items-center justify-center p-1">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={thumb}
-                              alt={pkg.name}
-                              className={`w-full h-full ${
-                                isPng ? "object-contain" : "object-cover rounded-lg"
-                              }`}
-                            />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-start justify-between gap-2">
-                              <h3 className="font-bold text-[#F3F6F4] text-sm leading-snug">
-                                {pkg.name}
-                              </h3>
-                              <span className="text-sm font-bold text-[#D9C28C] shrink-0">
-                                ฿{Number(pkg.price).toLocaleString("th-TH")}
-                              </span>
-                            </div>
-                            {pkg.description && (
-                              <p className="text-xs text-[#8FA697] leading-relaxed mt-1 line-clamp-2">
-                                {pkg.description}
-                              </p>
-                            )}
-                            <div className="inline-flex items-center gap-1 text-[11px] text-[#86B493] font-medium mt-2">
-                              <Clock className="w-3.5 h-3.5" />
-                              <span>ระยะเวลา {pkg.duration_minutes} นาที</span>
-                            </div>
-                          </div>
-                        </button>
+                        />
                       );
                     })}
                   </div>
@@ -1303,6 +1353,7 @@ export default function BookingApp() {
             )}
           </div>
         )}
+        </div>
       </main>
 
       {/* QR Lightbox Zoom Modal */}
