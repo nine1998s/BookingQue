@@ -971,9 +971,18 @@ export default function BookingApp() {
 
                 {/* Slots Grid */}
                 <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-4">
-                  <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-xs font-bold text-[#DCE7DF]">ช่วงเวลาที่เปิดรับคิว</h3>
-                    <div className="flex items-center gap-3 text-[10px] text-[#8CA394]">
+                  <div className="flex items-center justify-between mb-3 gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-[#DCE7DF]">
+                        ช่วงเวลาที่เปิดรับคิว ({selectedPackage.duration_minutes} นาที/รอบ)
+                      </h3>
+                      {!loadingSlots && !closedReason && slots.length > 0 && (
+                        <p className="text-[10px] text-[#8CA394] mt-0.5">
+                          ว่าง {slots.filter((s) => s.available).length} รอบ
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-[10px] text-[#8CA394] shrink-0">
                       <span className="flex items-center gap-1">
                         <span className="w-2 h-2 rounded-full bg-[#6F9E7B]" /> ว่าง
                       </span>

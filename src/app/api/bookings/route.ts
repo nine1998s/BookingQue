@@ -3,6 +3,7 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
 import {
   generateBookingCode,
   getBangkokNow,
+  getEffectiveSlotStep,
   minutesToTime,
   timeToMinutes,
 } from "@/lib/slots";
@@ -255,17 +256,14 @@ export async function POST(req: NextRequest) {
     const openMin = timeToMinutes(hours.open_time);
     const closeMin = timeToMinutes(hours.close_time);
     const intervalMin = hours.slot_interval_minutes || 60;
+    const effectiveStep = getEffectiveSlotStep(intervalMin, pkg.duration_minutes);
     const startMin = timeToMinutes(startTime);
     const endMin = startMin + pkg.duration_minutes;
     const endTime = minutesToTime(endMin);
 
-    if (
-      startMin < openMin ||
-      endMin > closeMin ||
-      (startMin - openMin) % intervalMin !== 0
-    ) {
+    if (startMin < openMin || endMin > closeMin) {
       return NextResponse.json(
-        { error: "INVALID_SLOT", message: "ช่วงเวลาที่เลือกไม่ตรงกับรอบเวลาทำการของร้าน" },
+        { error: "INVALID_SLOT", message: "ช่วงเวลาที่เลือกอยู่นอกเวลาทำการของร้าน" },
         { status: 400 }
       );
     }
@@ -277,11 +275,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 9.5 Check blocked_slots server-side (specific time ranges closed by admin)
-    const { data: blockedSlots } = await supabase
-      .from("blocked_slots")
-      .select("start_time, end_time, reason")
-      .eq("blocked_date", bookingDate);
+    // 9.5 Load blocked_slots & active bookings for this date
+    const [{ data: blockedSlots }, { data: existing }] = await Promise.all([
+      supabase
+        .from("blocked_slots")
+        .select("start_time, end_time, reason")
+        .eq("blocked_date", bookingDate),
+      supabase
+        .from("bookings")
+        .select("id, start_time, end_time")
+        .eq("booking_date", bookingDate)
+        .in("status", ["pending_payment", "awaiting_verification", "confirmed"]),
+    ]);
+
+    const isOnEffectiveGrid = (startMin - openMin) % effectiveStep === 0;
+    const isDynamicAnchor =
+      (existing || []).some((b) => timeToMinutes(b.end_time) === startMin) ||
+      (blockedSlots || []).some((bs) => timeToMinutes(bs.end_time) === startMin);
+
+    if (!isOnEffectiveGrid && !isDynamicAnchor) {
+      return NextResponse.json(
+        { error: "INVALID_SLOT", message: "ช่วงเวลาที่เลือกไม่ตรงกับรอบเวลาที่เปิดรับจอง" },
+        { status: 400 }
+      );
+    }
 
     const blockedOverlap = (blockedSlots || []).find((bs) => {
       const bsStart = timeToMinutes(bs.start_time);
@@ -302,12 +319,6 @@ export async function POST(req: NextRequest) {
     }
 
     // 10. Check for overlapping active bookings
-    const { data: existing } = await supabase
-      .from("bookings")
-      .select("id, start_time, end_time")
-      .eq("booking_date", bookingDate)
-      .in("status", ["pending_payment", "awaiting_verification", "confirmed"]);
-
     const hasOverlap = (existing || []).some((b) => {
       const bStart = timeToMinutes(b.start_time);
       const bEnd = timeToMinutes(b.end_time);

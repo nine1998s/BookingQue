@@ -12,6 +12,39 @@ export function minutesToTime(totalMinutes: number): string {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Determine the base grid step for a package duration relative to shop slot_interval_minutes.
+ * Examples (when shop interval = 60):
+ * - 15 min package -> 15 min step (09:00, 09:15, 09:30, 09:45, ...)
+ * - 30 min package -> 30 min step (09:00, 09:30, 10:00, 10:30, ...)
+ * - 45 min package -> 15 min step (09:00, 09:15, 09:30, 09:45, ...)
+ * - 60+ min package -> 60 min step (09:00, 10:00, 11:00, ...)
+ */
+export function getEffectiveSlotStep(intervalMinutes: number, durationMinutes: number): number {
+  const safeInterval = Math.max(15, Math.round(intervalMinutes) || 60);
+  const safeDuration = Math.max(15, Math.round(durationMinutes) || safeInterval);
+
+  if (safeDuration < safeInterval) {
+    if (safeInterval % safeDuration === 0) {
+      return safeDuration;
+    }
+    return Math.max(15, gcd(safeInterval, safeDuration));
+  }
+
+  return safeInterval;
+}
+
 export function generateBookingCode(dateStr: string): string {
   const compact = dateStr.replace(/-/g, "").slice(2); // YYMMDD
   const rand = crypto.randomBytes(3).toString("hex").toUpperCase(); // 6 hex chars (16.7M combinations)
@@ -59,16 +92,44 @@ export function buildAvailableSlots(params: {
   const closeMin = timeToMinutes(closeTime);
   const { dateStr: todayStr, minutesNow } = getBangkokNow();
 
+  const effectiveStep = getEffectiveSlotStep(intervalMinutes, durationMinutes);
+
+  // 1. Standard grid start times based on package duration
+  const gridStarts = new Set<number>();
+  for (let start = openMin; start + durationMinutes <= closeMin; start += effectiveStep) {
+    gridStarts.add(start);
+  }
+
+  // 2. Dynamic anchor start times right after existing bookings & blocked slots end
+  //    e.g., if 09:00-09:15 is booked, 09:15 becomes available for 15/30/45/60-min packages!
+  const dynamicAnchors = new Set<number>();
+  for (const b of existingBookings) {
+    const bEnd = timeToMinutes(b.end_time);
+    if (bEnd >= openMin && bEnd + durationMinutes <= closeMin && !gridStarts.has(bEnd)) {
+      dynamicAnchors.add(bEnd);
+    }
+  }
+  for (const bs of blockedSlots) {
+    const bsEnd = timeToMinutes(bs.end_time);
+    if (bsEnd >= openMin && bsEnd + durationMinutes <= closeMin && !gridStarts.has(bsEnd)) {
+      dynamicAnchors.add(bsEnd);
+    }
+  }
+
+  const allStarts = Array.from(new Set([...gridStarts, ...dynamicAnchors])).sort((a, b) => a - b);
   const slots: TimeSlot[] = [];
 
-  for (let start = openMin; start + durationMinutes <= closeMin; start += intervalMinutes) {
+  for (const start of allStarts) {
     const end = start + durationMinutes;
     const startTime = minutesToTime(start);
     const endTime = minutesToTime(end);
+    const isDynamicOnly = dynamicAnchors.has(start) && !gridStarts.has(start);
 
     // Check if in the past (for today, require at least 15 mins lead time)
     if (dateStr < todayStr || (dateStr === todayStr && start <= minutesNow + 15)) {
-      slots.push({ startTime, endTime, available: false, reason: "past" });
+      if (!isDynamicOnly) {
+        slots.push({ startTime, endTime, available: false, reason: "past" });
+      }
       continue;
     }
 
@@ -80,7 +141,9 @@ export function buildAvailableSlots(params: {
     });
 
     if (isBlockedSlot) {
-      slots.push({ startTime, endTime, available: false, reason: "blocked" });
+      if (!isDynamicOnly) {
+        slots.push({ startTime, endTime, available: false, reason: "blocked" });
+      }
       continue;
     }
 
@@ -92,12 +155,14 @@ export function buildAvailableSlots(params: {
     });
 
     if (overlapping) {
-      slots.push({
-        startTime,
-        endTime,
-        available: false,
-        reason: overlapping.status === "pending_payment" ? "holding" : "booked",
-      });
+      if (!isDynamicOnly) {
+        slots.push({
+          startTime,
+          endTime,
+          available: false,
+          reason: overlapping.status === "pending_payment" ? "holding" : "booked",
+        });
+      }
       continue;
     }
 
