@@ -4,7 +4,7 @@ import React, { useRef } from "react";
 import gsap from "gsap";
 import { PackageCategory, PackageItem } from "@/lib/types";
 
-interface CardPalette {
+export interface CardPalette {
   badge: string;
   boxSubtitle: string;
   pillBg: string;
@@ -92,12 +92,18 @@ const TAROT_PALETTES: CardPalette[] = [
   },
 ];
 
+export function getPackagePalette(category: PackageCategory, index: number): CardPalette {
+  const palettes = category === "tarot" ? TAROT_PALETTES : THAI_ASTRO_PALETTES;
+  return palettes[index % palettes.length];
+}
+
 interface PackageCardProps {
   pkg: PackageItem;
   index: number;
   category: PackageCategory;
   imageSrc: string;
   onSelect: (pkg: PackageItem) => void;
+  onViewDetails: (pkg: PackageItem) => void;
 }
 
 export default function PackageCard({
@@ -106,12 +112,12 @@ export default function PackageCard({
   category,
   imageSrc,
   onSelect,
+  onViewDetails,
 }: PackageCardProps) {
-  const cardRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
 
-  const palettes = category === "tarot" ? TAROT_PALETTES : THAI_ASTRO_PALETTES;
-  const palette = palettes[index % palettes.length];
+  const palette = getPackagePalette(category, index);
   const isPng = imageSrc.endsWith(".png");
 
   const handlePointerEnter = () => {
@@ -154,14 +160,21 @@ export default function PackageCard({
   };
 
   return (
-    <button
+    <div
       ref={cardRef}
-      type="button"
+      role="button"
+      tabIndex={0}
       data-package-card
       onClick={() => onSelect(pkg)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(pkg);
+        }
+      }}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
-      className="group relative w-full text-left rounded-2xl bg-[#0D1511] border border-[#26382D] p-3.5 shadow-lg shadow-black/40 overflow-hidden active:scale-[0.985] transition-transform"
+      className="group relative w-full text-left rounded-2xl bg-[#0D1511] border border-[#26382D] p-3.5 shadow-lg shadow-black/40 overflow-hidden active:scale-[0.985] transition-transform cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#6F9E7B]/60"
     >
       {/* Subtle radial glow inside card */}
       <div
@@ -249,11 +262,23 @@ export default function PackageCard({
                 : `โหราศาสตร์ไทย • แพ็กเกจที่ ${index + 1}`}
             </div>
 
-            {/* Description */}
+            {/* Description (clickable to open full details popup) */}
             {pkg.description && (
-              <p className="text-xs text-[#CFDAD2] leading-relaxed line-clamp-3">
-                {pkg.description}
-              </p>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onViewDetails(pkg);
+                }}
+                className="group/desc w-full text-left rounded-lg -mx-1.5 px-1.5 py-1 hover:bg-white/5 transition-colors focus:outline-none focus:ring-1 focus:ring-[#6F9E7B]/60"
+              >
+                <p className="text-xs text-[#CFDAD2] leading-relaxed line-clamp-3">
+                  {pkg.description}
+                </p>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D9C28C] group-hover/desc:underline mt-1">
+                  ดูรายละเอียดทั้งหมด
+                </span>
+              </button>
             )}
           </div>
 
@@ -268,6 +293,6 @@ export default function PackageCard({
           </div>
         </div>
       </div>
-    </button>
+    </div>
   );
 }

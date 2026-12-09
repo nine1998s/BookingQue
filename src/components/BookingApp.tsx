@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useLiff } from "@/hooks/useLiff";
 import { BookingRecord, PackageCategory, PackageItem, TimeSlot } from "@/lib/types";
-import PackageCard from "@/components/PackageCard";
+import PackageCard, { getPackagePalette } from "@/components/PackageCard";
 
 type Step = 1 | 2 | 3 | 4 | 5;
 type Tab = "book" | "my-bookings";
@@ -179,6 +179,12 @@ export default function BookingApp() {
   const [activeBooking, setActiveBooking] = useState<BookingRecord | null>(null);
   const [slipFile, setSlipFile] = useState<File | null>(null);
   const [slipPreview, setSlipPreview] = useState<string | null>(null);
+  const [detailPackageModal, setDetailPackageModal] = useState<{
+    pkg: PackageItem;
+    index: number;
+    imageSrc: string;
+    category: PackageCategory;
+  } | null>(null);
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState<number>(900);
@@ -902,6 +908,14 @@ export default function BookingApp() {
                             setErrorMsg(null);
                             setStep(2);
                           }}
+                          onViewDetails={(chosen) => {
+                            setDetailPackageModal({
+                              pkg: chosen,
+                              index,
+                              imageSrc: thumb,
+                              category: selectedCategory,
+                            });
+                          }}
                         />
                       );
                     })}
@@ -1382,6 +1396,115 @@ export default function BookingApp() {
         )}
         </div>
       </main>
+
+      {/* Package Full Details Popup Modal */}
+      {detailPackageModal && (() => {
+        const { pkg, index, imageSrc, category } = detailPackageModal;
+        const palette = getPackagePalette(category, index);
+        const isPng = imageSrc.endsWith(".png");
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setDetailPackageModal(null)}
+          >
+            <div
+              className="ornate-frame relative w-full max-w-md bg-[#111713] border border-[#3B5B46] rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[85vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#24352B] bg-[#0C120E]">
+                <span
+                  className="rounded-lg px-2.5 py-1 text-[10px] font-bold tracking-[0.14em] uppercase text-[#F5EFE0]"
+                  style={{ backgroundColor: palette.pillBg }}
+                >
+                  {palette.badge}
+                </span>
+                <button
+                  type="button"
+                  aria-label="ปิดรายละเอียดแพ็กเกจ"
+                  onClick={() => setDetailPackageModal(null)}
+                  className="p-1.5 rounded-lg text-[#A7BDB0] hover:bg-white/10 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Modal Body (Scrollable) */}
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className="w-16 h-16 shrink-0 rounded-2xl border border-[#E6D19C]/40 flex items-center justify-center p-1.5 shadow-md"
+                    style={{
+                      background: `linear-gradient(155deg, ${palette.boxFrom} 0%, ${palette.boxTo} 100%)`,
+                    }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={imageSrc}
+                      alt={pkg.name}
+                      className={`w-full h-full ${
+                        isPng ? "object-contain" : "object-cover rounded-xl"
+                      }`}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-medium text-[#8FA899]">
+                      {category === "tarot"
+                        ? `ไพ่ทาโรต์ • ชุดที่ ${index + 1}`
+                        : `โหราศาสตร์ไทย • แพ็กเกจที่ ${index + 1}`}
+                    </div>
+                    <h3 className="text-base font-bold text-[#F3E9D2] leading-snug mt-0.5">
+                      {pkg.name}
+                    </h3>
+                    <div className="flex items-center gap-3 mt-1.5 text-xs">
+                      <span className="font-bold text-[#E6D19C] text-sm">
+                        ฿{Number(pkg.price).toLocaleString("th-TH")}
+                      </span>
+                      <span className="text-[#9BB0A3] flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-[#78A685]" />
+                        {pkg.duration_minutes} นาที
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-[#0B0F0D] border border-[#223128] rounded-2xl p-4 space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#D9C28C]">
+                    รายละเอียดแพ็กเกจ
+                  </div>
+                  <p className="text-xs text-[#DCE7DF] leading-relaxed whitespace-pre-line">
+                    {pkg.description || "ไม่มีรายละเอียดเพิ่มเติม"}
+                  </p>
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="p-4 bg-[#0C120E] border-t border-[#24352B] flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDetailPackageModal(null)}
+                  className="px-4 py-3 rounded-xl bg-[#1D2821] border border-[#2E4235] text-[#CFE0D4] text-xs font-semibold hover:bg-[#25332A]"
+                >
+                  ปิด
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPackage(pkg);
+                    setErrorMsg(null);
+                    setDetailPackageModal(null);
+                    setStep(2);
+                  }}
+                  className="flex-1 py-3 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold shadow-sm transition-colors"
+                >
+                  เลือกแพ็กเกจนี้ ({pkg.duration_minutes} นาที • ฿
+                  {Number(pkg.price).toLocaleString("th-TH")})
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* QR Lightbox Zoom Modal */}
       {qrZoomOpen && (
