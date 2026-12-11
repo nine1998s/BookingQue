@@ -1,4 +1,4 @@
-import { BookingRecord } from "./types";
+import { BookingRecord, CourseEnrollmentRecord } from "./types";
 
 const LINE_PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push";
 
@@ -40,7 +40,15 @@ function buildBookingFlexMessage(
 ) {
   const badge = statusBadge(booking.status);
   const shopName = process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา";
-  const packageName = booking.packages?.name || "แพ็กเกจดูดวง";
+  const packageName =
+    booking.packages?.name ||
+    (booking.course_enrollments?.courses?.title
+      ? `คอร์สเรียน: ${booking.course_enrollments.courses.title}${
+          booking.session_number
+            ? ` (ครั้งที่ ${booking.session_number}/${booking.course_enrollments.sessions_total})`
+            : ""
+        }`
+      : "แพ็กเกจดูดวง");
 
   const footerContents: unknown[] = [
     {
@@ -412,4 +420,175 @@ export async function notifyUpcomingReminder(
     customerOk: customerRes.ok,
     adminOk,
   };
+}
+
+function getCourseBookingAppUrl(): string {
+  const liffId = process.env.NEXT_PUBLIC_LIFF_ID?.trim();
+  if (liffId) {
+    return `https://liff.line.me/${liffId}`;
+  }
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/$/, "");
+  return appUrl || "https://booking-que.vercel.app";
+}
+
+/**
+ * Notify admin when a student enrolls & submits slip, and notify student when confirmed
+ * with a button to go schedule their class dates & times.
+ */
+export async function notifyCourseEnrollment(
+  enrollment: CourseEnrollmentRecord,
+  event: "payment_submitted" | "confirmed" | "cancelled"
+): Promise<{ ok: boolean; error?: string; adminNotified?: boolean }> {
+  const shopName = process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา";
+  const courseTitle = enrollment.courses?.title || "คอร์สเรียนพยากรณ์";
+  const hoursPerSession = +(enrollment.minutes_per_session / 60).toFixed(1);
+
+  const adminUserIds = (process.env.LINE_ADMIN_USER_ID || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+
+  if (event === "payment_submitted") {
+    if (adminUserIds.length === 0) {
+      return { ok: false, adminNotified: false, error: "LINE_ADMIN_USER_ID not configured" };
+    }
+
+    const adminFlex = {
+      type: "flex",
+      altText: `มีผู้สมัครเรียนคอร์สใหม่ (${enrollment.enrollment_code}) - ${courseTitle}`,
+      contents: {
+        type: "bubble",
+        size: "mega",
+        header: {
+          type: "box",
+          layout: "vertical",
+          backgroundColor: "#122118",
+          paddingAll: "18px",
+          contents: [
+            { type: "text", text: `${shopName} ACADEMY`, color: "#D9C28C", size: "xs", weight: "bold" },
+            { type: "text", text: "มีผู้สมัครคอร์สเรียนใหม่ (รอตรวจสลิป)", color: "#FFFFFF", size: "md", weight: "bold", margin: "xs", wrap: true },
+            { type: "text", text: `รหัส: ${enrollment.enrollment_code}`, color: "#B8D0BF", size: "xs", margin: "sm" },
+          ],
+        },
+        body: {
+          type: "box",
+          layout: "vertical",
+          spacing: "sm",
+          paddingAll: "18px",
+          contents: [
+            { type: "text", text: courseTitle, weight: "bold", size: "sm", color: "#0F172A", wrap: true },
+            { type: "text", text: `ผู้สมัคร: ${enrollment.customer_name} (${enrollment.customer_phone})`, size: "xs", color: "#334155", wrap: true },
+            { type: "text", text: `จำนวนเรียน: ${enrollment.sessions_total} ครั้ง (ครั้งละ ${hoursPerSession} ชม.)`, size: "xs", color: "#15803D", weight: "bold" },
+            { type: "text", text: `ยอดชำระ: ฿${Number(enrollment.total_price).toLocaleString("th-TH")}`, size: "sm", color: "#B45309", weight: "bold" },
+          ],
+        },
+        footer: {
+          type: "box",
+          layout: "vertical",
+          backgroundColor: "#F8FAFC",
+          paddingAll: "14px",
+          contents: [
+            { type: "text", text: "ตรวจสอบสลิปและยืนยันสิทธิ์ได้ที่หน้า /admin", size: "xs", color: "#475569", align: "center", wrap: true },
+          ],
+        },
+      },
+    };
+
+    const results = await Promise.all(adminUserIds.map((uid) => pushLineMessage(uid, [adminFlex])));
+    const anyOk = results.some((r) => r.ok);
+    return { ok: false, adminNotified: anyOk, error: anyOk ? undefined : results[0]?.error };
+  }
+
+  const isConfirmed = event === "confirmed";
+  const scheduleUrl = getCourseBookingAppUrl();
+  const studentFlex = {
+    type: "flex",
+    altText: isConfirmed
+      ? `ยืนยันการลงทะเบียนเรียน (${enrollment.enrollment_code}) — เข้าลงเวลาเรียนได้เลย`
+      : `แจ้งยกเลิกการสมัครเรียน (${enrollment.enrollment_code})`,
+    contents: {
+      type: "bubble",
+      size: "mega",
+      header: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#122118",
+        paddingAll: "18px",
+        contents: [
+          { type: "text", text: `${shopName} ACADEMY`, color: "#D9C28C", size: "xs", weight: "bold" },
+          {
+            type: "text",
+            text: isConfirmed ? "ยืนยันการลงทะเบียนเรียนสำเร็จ" : "แจ้งยกเลิกการสมัครเรียน",
+            color: "#FFFFFF",
+            size: "lg",
+            weight: "bold",
+            margin: "xs",
+          },
+          { type: "text", text: `รหัส: ${enrollment.enrollment_code}`, color: "#B8D0BF", size: "xs", margin: "sm" },
+        ],
+      },
+      body: {
+        type: "box",
+        layout: "vertical",
+        spacing: "sm",
+        paddingAll: "18px",
+        contents: [
+          { type: "text", text: "หลักสูตรที่ลงทะเบียน", size: "xs", color: "#64748B" },
+          { type: "text", text: courseTitle, size: "sm", weight: "bold", color: "#0F172A", wrap: true },
+          { type: "separator", color: "#E2E8F0", margin: "sm" },
+          {
+            type: "text",
+            text: isConfirmed
+              ? `สิทธิ์ลงเวลาเรียน: ${enrollment.sessions_total} ครั้ง (ครั้งละ ${hoursPerSession} ชั่วโมง)`
+              : "หากมีข้อสงสัยสามารถทักแชทสอบถามแอดมินได้ทันทีครับ",
+            size: "xs",
+            color: isConfirmed ? "#15803D" : "#B91C1C",
+            weight: "bold",
+            wrap: true,
+          },
+          {
+            type: "text",
+            text: isConfirmed
+              ? "ได้รับการยืนยันเรียบร้อยแล้ว! กดปุ่มด้านล่างเพื่อเข้าไปลงทะเบียนเลือกวันและเวลาเรียนได้เลยครับ"
+              : "รายการสมัครเรียนนี้ถูกยกเลิกแล้ว",
+            size: "xs",
+            color: "#334155",
+            wrap: true,
+          },
+        ],
+      },
+      footer: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#F8FAFC",
+        paddingAll: "14px",
+        contents: isConfirmed
+          ? [
+              {
+                type: "button",
+                style: "primary",
+                color: "#2E523B",
+                height: "sm",
+                action: {
+                  type: "uri",
+                  label: "ลงทะเบียนเลือกวันและเวลาเรียน",
+                  uri: scheduleUrl,
+                },
+              },
+            ]
+          : [
+              {
+                type: "text",
+                text: "สามารถทักแชทนี้เพื่อติดต่อร้านได้ตลอดครับ",
+                size: "xs",
+                color: "#475569",
+                align: "center",
+              },
+            ],
+      },
+    },
+  };
+
+  const res = await pushLineMessage(enrollment.line_user_id, [studentFlex]);
+  return { ...res, adminNotified: false };
 }

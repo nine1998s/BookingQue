@@ -43,10 +43,57 @@ export interface BlockedSlot {
   reason: string;
 }
 
+export type CourseEnrollmentStatus =
+  | "awaiting_verification"
+  | "confirmed"
+  | "completed"
+  | "cancelled";
+
+export interface CourseItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  duration_label: string;
+  total_sessions: number;
+  total_hours: number;
+  minutes_per_session: number;
+  price: number;
+  price_label: string;
+  image_url: string;
+  is_active: boolean;
+  sort_order: number;
+  created_at?: string;
+}
+
+export interface CourseEnrollmentRecord {
+  id: string;
+  enrollment_code: string;
+  course_id: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_note: string;
+  line_user_id: string;
+  line_display_name: string;
+  line_picture_url: string;
+  total_price: number;
+  sessions_total: number;
+  sessions_used: number;
+  minutes_per_session: number;
+  status: CourseEnrollmentStatus;
+  slip_url: string;
+  paid_at: string | null;
+  confirmed_at: string | null;
+  created_at: string;
+  courses?: CourseItem;
+}
+
 export interface BookingRecord {
   id: string;
   booking_code: string;
-  package_id: string;
+  package_id: string | null;
+  course_enrollment_id?: string | null;
+  session_number?: number | null;
   booking_date: string;
   start_time: string;
   end_time: string;
@@ -66,7 +113,8 @@ export interface BookingRecord {
   hold_expires_at: string | null;
   paid_at: string | null;
   created_at: string;
-  packages?: PackageItem;
+  packages?: PackageItem | null;
+  course_enrollments?: CourseEnrollmentRecord | null;
 }
 
 export interface TimeSlot {

@@ -45,12 +45,21 @@ export async function GET(req: NextRequest) {
       .eq("status", "pending_payment")
       .lt("hold_expires_at", new Date().toISOString());
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("bookings")
-      .select("*, packages(*)")
+      .select("*, packages(*), course_enrollments(*, courses(*))")
       .eq("line_user_id", auth.user.userId)
       .order("created_at", { ascending: false })
-      .limit(20);
+      .limit(30);
+
+    if (error && error.message?.includes("course_enrollments")) {
+      ({ data, error } = await supabase
+        .from("bookings")
+        .select("*, packages(*)")
+        .eq("line_user_id", auth.user.userId)
+        .order("created_at", { ascending: false })
+        .limit(30));
+    }
 
     if (error) throw error;
     return NextResponse.json({ bookings: data || [] });

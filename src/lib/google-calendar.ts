@@ -125,7 +125,13 @@ export async function createGoogleMeetEvent(
     const accessToken = await getGoogleAccessToken();
     const calendarId = encodeURIComponent(process.env.GOOGLE_CALENDAR_ID?.trim() || "primary");
     const shopName = process.env.NEXT_PUBLIC_SHOP_NAME || "อาร์ม กางโหรา";
-    const pkgName = booking.packages?.name || "นัดดูดวงออนไลน์";
+    const pkgName =
+      booking.packages?.name ||
+      (booking.course_enrollments?.courses?.title
+        ? `คอร์สเรียน: ${booking.course_enrollments.courses.title}${
+            booking.session_number ? ` (ครั้งที่ ${booking.session_number})` : ""
+          }`
+        : "นัดดูดวงออนไลน์");
 
     const startDateTime = `${booking.booking_date}T${booking.start_time.slice(0, 5)}:00+07:00`;
     const endDateTime = `${booking.booking_date}T${booking.end_time.slice(0, 5)}:00+07:00`;

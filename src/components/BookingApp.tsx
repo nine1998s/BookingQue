@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import gsap from "gsap";
 import {
+  BookOpen,
   Calendar,
   CheckCircle2,
   ChevronLeft,
@@ -10,6 +11,7 @@ import {
   Copy,
   CreditCard,
   Download,
+  GraduationCap,
   Loader2,
   Sparkles,
   Upload,
@@ -21,11 +23,19 @@ import {
   X,
 } from "lucide-react";
 import { useLiff } from "@/hooks/useLiff";
-import { BookingRecord, PackageCategory, PackageItem, TimeSlot } from "@/lib/types";
+import {
+  BookingRecord,
+  CourseEnrollmentRecord,
+  CourseItem,
+  PackageCategory,
+  PackageItem,
+  TimeSlot,
+} from "@/lib/types";
 import PackageCard, { getPackagePalette } from "@/components/PackageCard";
 
 type Step = 1 | 2 | 3 | 4 | 5;
 type Tab = "book" | "my-bookings";
+type CategoryFilter = PackageCategory | "courses";
 
 const THAI_ASTRO_IMAGES = [
   "/images/thai-astro-1.png",
@@ -148,12 +158,18 @@ export default function BookingApp() {
 
   const [tab, setTab] = useState<Tab>("book");
   const [step, setStep] = useState<Step>(1);
-  const [selectedCategory, setSelectedCategory] = useState<PackageCategory>("thai_astrology");
+  const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("thai_astrology");
 
   // Data states
   const [packages, setPackages] = useState<PackageItem[]>([]);
+  const [courses, setCourses] = useState<CourseItem[]>([]);
   const [loadingPackages, setLoadingPackages] = useState(true);
   const [setupWarning, setSetupWarning] = useState<string | null>(null);
+
+  // Course enrollment flow states
+  const [selectedCourse, setSelectedCourse] = useState<CourseItem | null>(null);
+  const [courseEnrollResult, setCourseEnrollResult] = useState<CourseEnrollmentRecord | null>(null);
+  const [detailCourseModal, setDetailCourseModal] = useState<CourseItem | null>(null);
 
   const dates = useMemo(() => getUpcomingDates(14), []);
   const [selectedPackage, setSelectedPackage] = useState<PackageItem | null>(null);
@@ -190,9 +206,20 @@ export default function BookingApp() {
   const [secondsLeft, setSecondsLeft] = useState<number>(900);
   const [lineNotified, setLineNotified] = useState<boolean>(false);
 
-  // My bookings
+  // My bookings & Course enrollments
   const [myBookings, setMyBookings] = useState<BookingRecord[]>([]);
+  const [myEnrollments, setMyEnrollments] = useState<CourseEnrollmentRecord[]>([]);
   const [loadingMyBookings, setLoadingMyBookings] = useState(false);
+
+  // Course session scheduling state (inside My Bookings)
+  const [schedulingEnrollment, setSchedulingEnrollment] =
+    useState<CourseEnrollmentRecord | null>(null);
+  const [courseScheduleDate, setCourseScheduleDate] = useState<string>(dates[0]?.dateStr || "");
+  const [courseSlots, setCourseSlots] = useState<TimeSlot[]>([]);
+  const [courseClosedReason, setCourseClosedReason] = useState<string | null>(null);
+  const [loadingCourseSlots, setLoadingCourseSlots] = useState(false);
+  const [selectedCourseSlot, setSelectedCourseSlot] = useState<TimeSlot | null>(null);
+  const [schedulingSubmitting, setSchedulingSubmitting] = useState(false);
 
   const authHeaders = useMemo<Record<string, string>>(() => {
     const headers: Record<string, string> = {};
@@ -213,7 +240,8 @@ export default function BookingApp() {
     return { thai_astrology, tarot };
   }, [packages]);
 
-  const visiblePackages = categorizedPackages[selectedCategory];
+  const visiblePackages =
+    selectedCategory === "courses" ? [] : categorizedPackages[selectedCategory];
 
   // Prefill customer name from LINE profile once
   useEffect(() => {
@@ -223,12 +251,12 @@ export default function BookingApp() {
     }
   }, [profile]);
 
-  // Record when user enters Step 3 (anti-bot timing check)
+  // Record when user enters Step 3 or Course Registration (anti-bot timing check)
   useEffect(() => {
-    if (step === 3) {
+    if (step === 3 || selectedCourse) {
       setFormStartedAt(Date.now());
     }
-  }, [step]);
+  }, [step, selectedCourse]);
 
   // Clean up object URL on unmount or change
   useEffect(() => {
@@ -299,18 +327,24 @@ export default function BookingApp() {
     return () => ctx.revert();
   }, [step, tab]);
 
-  // Load packages
+  // Load packages & courses
   useEffect(() => {
     async function load() {
       setLoadingPackages(true);
       try {
-        const res = await fetch("/api/packages");
-        const data = await res.json();
-        if (!res.ok) {
-          setSetupWarning(data.message || "กรุณาตั้งค่า Supabase และรัน schema.sql ก่อนใช้งาน");
+        const [pkgRes, crsRes] = await Promise.all([
+          fetch("/api/packages"),
+          fetch("/api/courses"),
+        ]);
+        const pkgData = await pkgRes.json();
+        const crsData = await crsRes.json().catch(() => ({ courses: [] }));
+
+        if (!pkgRes.ok) {
+          setSetupWarning(pkgData.message || "กรุณาตั้งค่า Supabase และรัน schema.sql ก่อนใช้งาน");
         } else {
-          setPackages(data.packages || []);
+          setPackages(pkgData.packages || []);
         }
+        setCourses(crsData.courses || []);
       } catch {
         setSetupWarning("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
       } finally {
@@ -360,20 +394,131 @@ export default function BookingApp() {
     return () => clearInterval(timer);
   }, [step, activeBooking]);
 
-  // Load "My Bookings"
+  // Load "My Bookings" & "My Course Enrollments"
   const fetchMyBookings = useCallback(async () => {
     if (!profile?.userId) return;
     setLoadingMyBookings(true);
     try {
-      const res = await fetch("/api/bookings", {
-        headers: authHeaders,
-      });
-      const data = await res.json();
-      setMyBookings(data.bookings || []);
+      const [bRes, eRes] = await Promise.all([
+        fetch("/api/bookings", { headers: authHeaders }),
+        fetch("/api/courses/enrollments", { headers: authHeaders }),
+      ]);
+      const [bData, eData] = await Promise.all([
+        bRes.json().catch(() => ({ bookings: [] })),
+        eRes.json().catch(() => ({ enrollments: [] })),
+      ]);
+      setMyBookings(bData.bookings || []);
+      setMyEnrollments(eData.enrollments || []);
     } finally {
       setLoadingMyBookings(false);
     }
   }, [profile?.userId, authHeaders]);
+
+  // Load slots for course session scheduling
+  const fetchCourseSlots = useCallback(async (dateStr: string, durationMinutes: number) => {
+    setLoadingCourseSlots(true);
+    setSelectedCourseSlot(null);
+    setCourseClosedReason(null);
+    try {
+      const res = await fetch(`/api/slots?date=${dateStr}&durationMinutes=${durationMinutes}`);
+      const data = await res.json();
+      if (data.closed) {
+        setCourseClosedReason(data.reason || "ปิดทำการ");
+        setCourseSlots([]);
+      } else {
+        setCourseSlots(data.slots || []);
+      }
+    } catch {
+      setCourseSlots([]);
+    } finally {
+      setLoadingCourseSlots(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (schedulingEnrollment && courseScheduleDate) {
+      fetchCourseSlots(courseScheduleDate, schedulingEnrollment.minutes_per_session || 120);
+    }
+  }, [schedulingEnrollment, courseScheduleDate, fetchCourseSlots]);
+
+  const handleEnrollCourseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCourse || !profile) return;
+    if (!slipFile) {
+      setErrorMsg("กรุณาแนบสลิปการโอนเงินก่อนยืนยันลงทะเบียนเรียน");
+      return;
+    }
+
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const formData = new FormData();
+      formData.append("courseId", selectedCourse.id);
+      formData.append("customerName", customerName);
+      formData.append("customerPhone", customerPhone);
+      formData.append("customerNote", customerNote);
+      formData.append("lineDisplayName", profile.displayName);
+      formData.append("linePictureUrl", profile.pictureUrl || "");
+      formData.append("website", honeypot);
+      formData.append("formStartedAt", String(formStartedAt));
+      formData.append("slip", slipFile);
+
+      const res = await fetch("/api/courses/enrollments", {
+        method: "POST",
+        headers: authHeaders,
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.message || "ไม่สามารถลงทะเบียนเรียนได้");
+        return;
+      }
+      setCourseEnrollResult(data.enrollment);
+      setSlipFile(null);
+      setSlipPreview(null);
+    } catch {
+      setErrorMsg("เกิดข้อผิดพลาดในการเชื่อมต่อ กรุณาลองใหม่");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleScheduleCourseSession = async () => {
+    if (!schedulingEnrollment || !selectedCourseSlot) return;
+    setErrorMsg(null);
+    setSchedulingSubmitting(true);
+    try {
+      const res = await fetch(
+        `/api/courses/enrollments/${schedulingEnrollment.id}/schedule`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...authHeaders,
+          },
+          body: JSON.stringify({
+            bookingDate: courseScheduleDate,
+            startTime: selectedCourseSlot.startTime,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.message || "ไม่สามารถลงเวลาเรียนได้");
+        if (res.status === 409) {
+          fetchCourseSlots(courseScheduleDate, schedulingEnrollment.minutes_per_session || 120);
+        }
+        return;
+      }
+      setSchedulingEnrollment(null);
+      setSelectedCourseSlot(null);
+      await fetchMyBookings();
+    } catch {
+      setErrorMsg("เกิดข้อผิดพลาดในการลงเวลาเรียน กรุณาลองใหม่");
+    } finally {
+      setSchedulingSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     if (tab === "my-bookings" && profile?.userId) {
@@ -487,6 +632,8 @@ export default function BookingApp() {
     setSelectedPackage(null);
     setSelectedSlot(null);
     setActiveBooking(null);
+    setSelectedCourse(null);
+    setCourseEnrollResult(null);
     setSlipFile(null);
     setSlipPreview(null);
     setErrorMsg(null);
@@ -573,10 +720,10 @@ export default function BookingApp() {
             <p className="text-sm">กำลังเชื่อมต่อ LINE...</p>
           </div>
         ) : tab === "my-bookings" ? (
-          /* MY BOOKINGS TAB */
-          <div className="space-y-3">
+          /* MY BOOKINGS & COURSE ENROLLMENTS TAB */
+          <div className="space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#F3F6F4]">ประวัติการจองของคุณ</h2>
+              <h2 className="text-base font-bold text-[#F3F6F4]">คิวและคอร์สเรียนของคุณ</h2>
               <button
                 type="button"
                 onClick={fetchMyBookings}
@@ -586,11 +733,221 @@ export default function BookingApp() {
               </button>
             </div>
 
+            {errorMsg && (
+              <div className="bg-rose-950/70 border border-rose-800/70 text-rose-200 rounded-2xl p-3.5 text-xs flex gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {/* Course Session Scheduler Panel (when user clicks "ลงทะเบียนเลือกวัน/เวลาเรียน") */}
+            {schedulingEnrollment && (
+              <div className="ornate-frame bg-[#121714] rounded-2xl p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      aria-label="กลับ"
+                      onClick={() => {
+                        setSchedulingEnrollment(null);
+                        setErrorMsg(null);
+                      }}
+                      className="p-1.5 rounded-xl bg-[#0B0F0D] border border-[#2A3D31] text-[#A9BEB0]"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#D9C28C]">
+                        ลงเวลาเรียน (ครั้งที่ {schedulingEnrollment.sessions_used + 1}/
+                        {schedulingEnrollment.sessions_total})
+                      </div>
+                      <div className="text-xs font-semibold text-[#F3F6F4] truncate">
+                        {schedulingEnrollment.courses?.title || "คอร์สเรียนพยากรณ์"}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-[#1A2D21] text-[#9DD1AB] shrink-0">
+                    {schedulingEnrollment.minutes_per_session} นาที
+                  </span>
+                </div>
+
+                {/* 14-day Date Strip */}
+                <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+                  {dates.map((d) => {
+                    const active = courseScheduleDate === d.dateStr;
+                    return (
+                      <button
+                        key={d.dateStr}
+                        type="button"
+                        onClick={() => setCourseScheduleDate(d.dateStr)}
+                        className={`shrink-0 w-14 py-2 rounded-2xl border text-center transition-all ${
+                          active
+                            ? "bg-[#3C5E46] border-[#78A685] text-white shadow-sm"
+                            : "bg-[#0B0F0D] border-[#24332A] text-[#C8D7CD]"
+                        }`}
+                      >
+                        <div className={`text-[10px] ${active ? "text-[#E6D5A9]" : "text-[#7A9183]"}`}>
+                          {d.dayShort}
+                        </div>
+                        <div className="text-sm font-bold my-0.5">{d.dayNum}</div>
+                        <div className={`text-[10px] ${active ? "text-[#CFE3D5]" : "text-[#7A9183]"}`}>
+                          {d.monthShort}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom date picker */}
+                <div className="flex items-center justify-between bg-[#0B0F0D] border border-[#24332A] rounded-xl px-3 py-2">
+                  <span className="text-xs text-[#9DB3A5]">
+                    วันที่เลือก: <strong className="text-white">{formatThaiDate(courseScheduleDate)}</strong>
+                  </span>
+                  <input
+                    type="date"
+                    value={courseScheduleDate}
+                    min={dates[0]?.dateStr}
+                    onChange={(e) => e.target.value && setCourseScheduleDate(e.target.value)}
+                    className="text-xs text-[#8BB896] font-semibold bg-transparent outline-none"
+                  />
+                </div>
+
+                {/* Slots */}
+                {loadingCourseSlots ? (
+                  <div className="py-8 flex justify-center">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#6F9E7B]" />
+                  </div>
+                ) : courseClosedReason ? (
+                  <div className="py-6 text-center text-xs text-[#8CA394]">
+                    {courseClosedReason} กรุณาเลือกวันอื่น
+                  </div>
+                ) : courseSlots.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[#8CA394]">
+                    ไม่มีช่วงเวลาเปิดรับเรียนในวันนี้
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2">
+                    {courseSlots.map((slot) => {
+                      const isSelected = selectedCourseSlot?.startTime === slot.startTime;
+                      return (
+                        <button
+                          key={slot.startTime}
+                          type="button"
+                          disabled={!slot.available}
+                          onClick={() => setSelectedCourseSlot(slot)}
+                          className={`py-2 px-1.5 rounded-xl border text-center transition-all ${
+                            !slot.available
+                              ? "bg-[#0A0E0C] border-[#1A241E] text-[#45544B] cursor-not-allowed line-through"
+                              : isSelected
+                              ? "bg-[#3C5E46] border-[#86B493] text-[#F3EFE6] font-bold"
+                              : "bg-[#151D18] border-[#2E4838] text-[#E3ECE6] hover:border-[#6F9E7B] font-medium"
+                          }`}
+                        >
+                          <div className="text-xs">{slot.startTime} น.</div>
+                          <div className="text-[10px] opacity-75">
+                            {!slot.available
+                              ? slot.reason === "past"
+                                ? "เลยเวลา"
+                                : slot.reason === "blocked"
+                                ? "ปิดรับคิว"
+                                : "เต็มแล้ว"
+                              : `ถึง ${slot.endTime}`}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!selectedCourseSlot || schedulingSubmitting}
+                  onClick={handleScheduleCourseSession}
+                  className="w-full py-3 rounded-xl bg-[#4A6F55] hover:bg-[#588365] disabled:bg-[#1E2822] disabled:text-[#5B6E62] text-white font-bold text-xs flex items-center justify-center gap-2"
+                >
+                  {schedulingSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  ยืนยันลงเวลาเรียนวันนี้
+                </button>
+              </div>
+            )}
+
+            {/* My Course Enrollments Section */}
+            {!loadingMyBookings && myEnrollments.length > 0 && !schedulingEnrollment && (
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold text-[#D9C28C] flex items-center gap-1.5">
+                  <GraduationCap className="w-4 h-4" />
+                  คอร์สเรียนพยากรณ์ของฉัน
+                </h3>
+                {myEnrollments.map((enr) => {
+                  const remaining = Math.max(0, enr.sessions_total - enr.sessions_used);
+                  const hoursPerSession = +(enr.minutes_per_session / 60).toFixed(1);
+                  return (
+                    <div
+                      key={enr.id}
+                      className="ornate-frame bg-[#121714] rounded-2xl p-4 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono font-semibold text-[#D9C28C]">
+                          {enr.enrollment_code}
+                        </span>
+                        <span
+                          className={`text-[11px] px-2.5 py-0.5 rounded-full border font-semibold ${
+                            enr.status === "confirmed"
+                              ? "bg-emerald-950/80 text-emerald-300 border-emerald-700/60"
+                              : enr.status === "completed"
+                              ? "bg-sky-950/80 text-sky-300 border-sky-700/60"
+                              : enr.status === "cancelled"
+                              ? "bg-rose-950/70 text-rose-300 border-rose-800/60"
+                              : "bg-amber-950/70 text-amber-300 border-amber-700/60"
+                          }`}
+                        >
+                          {enr.status === "confirmed"
+                            ? "ยืนยันสิทธิ์แล้ว"
+                            : enr.status === "completed"
+                            ? "เรียนครบแล้ว"
+                            : enr.status === "cancelled"
+                            ? "ยกเลิกแล้ว"
+                            : "รอตรวจสอบสลิป"}
+                        </span>
+                      </div>
+
+                      <div className="font-bold text-sm text-[#F3F6F4]">
+                        {enr.courses?.title || "คอร์สเรียนพยากรณ์"}
+                      </div>
+                      <div className="flex items-center justify-between text-xs text-[#A9BEB0]">
+                        <span>
+                          สิทธิ์ลงเวลาเรียน:{" "}
+                          <strong className="text-[#9DD1AB]">
+                            เหลือ {remaining} / {enr.sessions_total} ครั้ง
+                          </strong>
+                        </span>
+                        <span>ครั้งละ {hoursPerSession} ชม.</span>
+                      </div>
+
+                      {enr.status === "confirmed" && remaining > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorMsg(null);
+                            setSchedulingEnrollment(enr);
+                          }}
+                          className="w-full py-2.5 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          ลงทะเบียนเลือกวัน/เวลาเรียน (ครั้งที่ {enr.sessions_used + 1})
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {loadingMyBookings ? (
               <div className="py-12 flex justify-center">
                 <Loader2 className="w-6 h-6 animate-spin text-[#6F9E7B]" />
               </div>
-            ) : myBookings.length === 0 ? (
+            ) : myBookings.length === 0 && myEnrollments.length === 0 ? (
               <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-8 text-center">
                 <Calendar className="w-10 h-10 text-[#3B5444] mx-auto mb-2" />
                 <p className="text-sm font-medium text-[#A9BEB0]">ยังไม่มีรายการจองคิว</p>
@@ -615,7 +972,14 @@ export default function BookingApp() {
                     <StatusBadge status={b.status} />
                   </div>
                   <p className="font-bold text-[#F3F6F4] text-sm">
-                    {b.packages?.name || "แพ็กเกจดูดวง"}
+                    {b.packages?.name ||
+                      (b.course_enrollments?.courses?.title
+                        ? `คอร์สเรียน: ${b.course_enrollments.courses.title}${
+                            b.session_number
+                              ? ` (ครั้งที่ ${b.session_number}/${b.course_enrollments.sessions_total})`
+                              : ""
+                          }`
+                        : "แพ็กเกจดูดวง")}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-[#A9BEB0]">
                     <span className="flex items-center gap-1">
@@ -669,8 +1033,8 @@ export default function BookingApp() {
         ) : (
           /* BOOKING FLOW */
           <div className="space-y-4">
-            {/* Stepper */}
-            {step < 5 && (
+            {/* Stepper (hidden when in Course Enrollment flow or Step 5) */}
+            {step < 5 && !selectedCourse && !courseEnrollResult && (
               <div className="flex items-center justify-between px-1">
                 {[
                   { n: 1, label: "แพ็กเกจ" },
@@ -726,7 +1090,238 @@ export default function BookingApp() {
               </div>
             )}
 
-            {/* STEP 1: SELECT CATEGORY & PACKAGE */}
+            {/* COURSE ENROLLMENT FLOW: SUCCESS */}
+            {courseEnrollResult ? (
+              <div className="space-y-4">
+                <div className="ornate-frame bg-[#121714] rounded-3xl p-6 text-center shadow-lg space-y-3.5">
+                  <div className="w-14 h-14 rounded-full bg-[#1D3525] border border-[#5D8769] text-[#84C995] flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-8 h-8" />
+                  </div>
+                  <h2 className="text-lg font-bold text-[#F3F6F4]">
+                    ส่งข้อมูลสมัครเรียนและสลิปแล้ว
+                  </h2>
+                  <p className="text-xs text-[#9BB2A3] leading-relaxed">
+                    เมื่อแอดมินตรวจสอบสลิปและยืนยันสิทธิ์เรียบร้อย ระบบจะส่งข้อความแจ้งให้คุณเข้ามา{" "}
+                    <strong className="text-[#D9C28C]">ลงทะเบียนเลือกวันและเวลาเรียน</strong> ทาง LINE OA ทันทีครับ
+                  </p>
+
+                  <div className="bg-[#0B0F0D] rounded-2xl p-4 text-left space-y-2 border border-[#223128] text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[#879D8F]">รหัสลงทะเบียน</span>
+                      <span className="font-mono font-bold text-[#D9C28C]">
+                        {courseEnrollResult.enrollment_code}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#879D8F]">หลักสูตร</span>
+                      <span className="font-semibold text-[#F3F6F4] text-right max-w-[60%]">
+                        {courseEnrollResult.courses?.title}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#879D8F]">สิทธิ์ลงเวลาเรียน</span>
+                      <span className="font-semibold text-[#9DD1AB]">
+                        {courseEnrollResult.sessions_total} ครั้ง (ครั้งละ{" "}
+                        {+(courseEnrollResult.minutes_per_session / 60).toFixed(1)} ชม.)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCourseEnrollResult(null);
+                        setSelectedCourse(null);
+                        setTab("my-bookings");
+                      }}
+                      className="w-full py-3 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+                    >
+                      ดูสถานะใน &ldquo;คิวของฉัน&rdquo;
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetBookingFlow}
+                      className="w-full py-3 rounded-xl bg-[#1A241E] border border-[#2C3F33] text-[#CFE0D4] text-xs font-semibold"
+                    >
+                      กลับหน้าแรก
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : selectedCourse ? (
+              /* COURSE ENROLLMENT FLOW: PAYMENT FIRST BEFORE SCHEDULING */
+              <form onSubmit={handleEnrollCourseSubmit} className="space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    aria-label="ย้อนกลับไปเลือกหลักสูตร"
+                    onClick={() => {
+                      setSelectedCourse(null);
+                      setErrorMsg(null);
+                    }}
+                    className="p-2 rounded-xl bg-[#121714] border border-[#26382D] text-[#A9BEB0] hover:text-white"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-[#F3F6F4]">ลงทะเบียนเรียนและชำระเงิน</h2>
+                    <p className="text-xs text-[#8CA394] truncate">
+                      ชำระเงินและยืนยันสิทธิ์ก่อนเลือกวัน/เวลาเรียน
+                    </p>
+                  </div>
+                </div>
+
+                {/* Course Summary */}
+                <div className="ornate-frame bg-gradient-to-br from-[#132219] to-[#0E1611] rounded-2xl p-4 space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#D9C28C] tracking-wider uppercase">
+                    ARMKANGHORA ACADEMY
+                  </div>
+                  <div className="font-bold text-sm text-[#F3F6F4]">{selectedCourse.title}</div>
+                  <div className="text-xs text-[#A7BDB0]">{selectedCourse.duration_label}</div>
+                  <div className="pt-2 border-t border-white/10 flex justify-between items-center text-xs">
+                    <span className="text-[#9DD1AB]">
+                      เฉลี่ยครั้งละ {+(selectedCourse.minutes_per_session / 60).toFixed(1)} ชม. (
+                      {selectedCourse.minutes_per_session} นาที)
+                    </span>
+                    <span className="text-base font-bold text-[#D9C28C]">
+                      {selectedCourse.price_label ||
+                        `฿${Number(selectedCourse.price).toLocaleString("th-TH")}`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Student Info */}
+                <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 space-y-3">
+                  <div className="hidden" aria-hidden="true">
+                    <input
+                      type="text"
+                      name="website"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      value={honeypot}
+                      onChange={(e) => setHoneypot(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-1">
+                      ชื่อ - นามสกุล / ชื่อเล่น *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="เช่น คุณสมชาย"
+                      className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#6F9E7B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-1">
+                      เบอร์โทรศัพท์ติดต่อ *
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="08X-XXX-XXXX"
+                      className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#6F9E7B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-1">
+                      หมายเหตุ / เป้าหมายการเรียน (ไม่บังคับ)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={customerNote}
+                      onChange={(e) => setCustomerNote(e.target.value)}
+                      placeholder="เช่น สนใจเรียนวันเสาร์-อาทิตย์ หรือพื้นฐานเดิม"
+                      className="w-full rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#6F9E7B]"
+                    />
+                  </div>
+                </div>
+
+                {/* QR Payment & Slip Upload */}
+                <div className="ornate-frame bg-[#121714] rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-[#F3F6F4] font-bold text-sm">
+                    <CreditCard className="w-4 h-4 text-[#D9C28C]" />
+                    <span>ชำระค่าเรียน (QR Payment)</span>
+                  </div>
+                  <div className="relative rounded-xl overflow-hidden border border-[#34523E] bg-black">
+                    <button
+                      type="button"
+                      onClick={() => setQrZoomOpen(true)}
+                      className="block w-full focus:outline-none"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={PAYMENT_QR_IMAGE}
+                        alt="QR Code ชำระค่าเรียน"
+                        className="w-full h-auto object-cover"
+                      />
+                    </button>
+                    <div className="flex items-center justify-between gap-2 bg-[#0D1410] px-3 py-2 border-t border-[#263B2E]">
+                      <button
+                        type="button"
+                        onClick={() => setQrZoomOpen(true)}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#A7C9B0]"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" /> แตะเพื่อขยาย QR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyPromptPay}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono font-bold text-[#D9C28C]"
+                      >
+                        <Copy className="w-3 h-3" /> {copied ? "คัดลอกแล้ว" : promptPayId}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#C9D9CE] mb-1.5">
+                      อัปโหลดสลิปโอนเงิน *
+                    </label>
+                    <label className="flex flex-col items-center justify-center border-2 border-dashed border-[#34523E] hover:border-[#6F9E7B] rounded-2xl p-4 cursor-pointer bg-[#0B0F0D]">
+                      {slipPreview ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={slipPreview}
+                          alt="สลิปค่าเรียน"
+                          className="max-h-48 rounded-xl object-contain"
+                        />
+                      ) : (
+                        <>
+                          <Upload className="w-6 h-6 text-[#78A685] mb-1.5" />
+                          <span className="text-xs font-semibold text-[#DCE7DF]">
+                            แตะเพื่อเลือกรูปสลิป
+                          </span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleSlipChange}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-3.5 rounded-2xl bg-[#4A6F55] hover:bg-[#588365] disabled:bg-[#24332A] text-white font-bold text-sm flex items-center justify-center gap-2"
+                >
+                  {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  ส่งสลิปและยืนยันลงทะเบียนเรียน
+                </button>
+              </form>
+            ) : (
+              <>
+            {/* STEP 1: SELECT CATEGORY & PACKAGE / COURSE */}
             {step === 1 && (
               <div className="space-y-4">
                 <div>
@@ -822,7 +1417,45 @@ export default function BookingApp() {
                   </button>
                 </div>
 
-                {/* Category Visual Showcase Strip (Images 2-5 for Thai Astro, Images 6-8 for Tarot) */}
+                {/* Category 3: คอร์สเรียนพยากรณ์ (ARMKANGHORA ACADEMY) */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory("courses")}
+                  className={`w-full rounded-2xl p-3.5 text-left transition-all border flex items-center justify-between gap-3 ${
+                    selectedCategory === "courses"
+                      ? "bg-gradient-to-r from-[#1A2F22] via-[#15261C] to-[#101A14] border-[#D9C28C]/70 ring-1 ring-[#D9C28C]/40 shadow-lg shadow-[#1D3B28]/40"
+                      : "bg-[#121714] border-[#24332A] hover:border-[#4A6F55] opacity-90"
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-[#0D1611] border border-[#3B5B46] flex items-center justify-center shrink-0 text-[#D9C28C]">
+                      <GraduationCap className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold tracking-[0.14em] text-[#D9C28C] uppercase">
+                        ARMKANGHORA ACADEMY
+                      </div>
+                      <div className="text-sm font-bold text-[#F3F6F4] truncate">
+                        คอร์สเรียนพยากรณ์ (เรียนตัวต่อตัว)
+                      </div>
+                      <div className="text-[10px] text-[#8CA394] truncate">
+                        โหราศาสตร์ไทย 6 เดือน • ศึกษาอิสระ • ไพ่ทาโรต์ 3 เดือน
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-xs px-2 py-1 rounded-lg font-bold shrink-0 ${
+                      selectedCategory === "courses"
+                        ? "bg-[#D9C28C] text-[#0B0E0C]"
+                        : "bg-[#1C2620] text-[#D9C28C]"
+                    }`}
+                  >
+                    {courses.length || 3} หลักสูตร
+                  </span>
+                </button>
+
+                {/* Category Visual Showcase Strip (only for Thai Astro / Tarot) */}
+                {selectedCategory !== "courses" && (
                 <div className="ornate-frame rounded-2xl bg-gradient-to-br from-[#111A14] via-[#15221A] to-[#0E1410] p-3">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-[11px] font-bold text-[#D9C28C] tracking-wide">
@@ -862,24 +1495,125 @@ export default function BookingApp() {
                     )}
                   </div>
                 </div>
+                )}
 
                 {/* Collection Heading */}
                 <div className="flex items-center justify-between pt-1">
                   <h3 className="text-sm font-bold text-[#F3E9D2]">
-                    {selectedCategory === "thai_astrology"
+                    {selectedCategory === "courses"
+                      ? "หลักสูตรการเรียนการสอนศาสตร์แห่งการพยากรณ์"
+                      : selectedCategory === "thai_astrology"
                       ? "คอลเลกชันโหราศาสตร์ไทย"
                       : "คอลเลกชันไพ่ทาโรต์"}
                   </h3>
                   <span className="text-[11px] text-[#8CA394]">
-                    {visiblePackages.length} แพ็กเกจ
+                    {selectedCategory === "courses"
+                      ? `${courses.length} หลักสูตร`
+                      : `${visiblePackages.length} แพ็กเกจ`}
                   </span>
                 </div>
 
-                {/* Package List (3D Collector Box Cards + GSAP) */}
+                {/* Package or Course List */}
                 {loadingPackages ? (
                   <div className="py-12 flex justify-center">
                     <Loader2 className="w-6 h-6 animate-spin text-[#6F9E7B]" />
                   </div>
+                ) : selectedCategory === "courses" ? (
+                  courses.length === 0 ? (
+                    <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-6 text-center space-y-2">
+                      <BookOpen className="w-8 h-8 text-[#4A6F55] mx-auto" />
+                      <p className="text-sm font-semibold text-[#D6E3DA]">
+                        ยังไม่มีข้อมูลหลักสูตรในระบบ
+                      </p>
+                      <p className="text-xs text-[#839A8B]">
+                        กรุณารันคำสั่งสร้างตาราง <code className="text-[#9DC5A7]">courses</code> ใน{" "}
+                        <code className="text-[#9DC5A7]">supabase/schema.sql</code>
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3.5">
+                      {courses.map((course, idx) => {
+                        const imgSrc =
+                          course.image_url ||
+                          (idx === 0
+                            ? "/images/thai-astro-2.png"
+                            : idx === 1
+                            ? "/images/thai-astro-3.png"
+                            : "/images/tarot-2.jpg");
+                        const hoursPerSession = +(course.minutes_per_session / 60).toFixed(1);
+                        return (
+                          <div
+                            key={course.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              setSelectedCourse(course);
+                              setErrorMsg(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setSelectedCourse(course);
+                                setErrorMsg(null);
+                              }
+                            }}
+                            className="ornate-frame rounded-2xl bg-[#0E1612] hover:bg-[#14201A] p-3.5 shadow-lg cursor-pointer transition-colors"
+                          >
+                            <div className="flex items-start gap-3.5">
+                              <div className="w-20 h-20 shrink-0 rounded-xl bg-[#0A0F0C] border border-[#34523E] overflow-hidden flex items-center justify-center p-1">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={imgSrc}
+                                  alt={course.title}
+                                  className={`w-full h-full ${
+                                    imgSrc.endsWith(".png") ? "object-contain" : "object-cover rounded-lg"
+                                  }`}
+                                />
+                              </div>
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#284231] text-[#D9C28C]">
+                                  หลักสูตรที่ {idx + 1}
+                                </span>
+                                <h4 className="text-sm font-bold text-[#F3E9D2] leading-snug">
+                                  {course.title}
+                                </h4>
+                                {course.subtitle && (
+                                  <p className="text-[11px] text-[#8FA899]">{course.subtitle}</p>
+                                )}
+                                <p className="text-[11px] font-semibold text-[#9DD1AB]">
+                                  {course.duration_label} ({hoursPerSession} ชม./ครั้ง)
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDetailCourseModal(course);
+                                  }}
+                                  className="text-left block w-full pt-0.5 hover:underline"
+                                >
+                                  <p className="text-xs text-[#CFDAD2] line-clamp-2">
+                                    {course.description}
+                                  </p>
+                                  <span className="text-[11px] font-semibold text-[#D9C28C]">
+                                    ดูรายละเอียดหลักสูตรทั้งหมด
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                            <div className="mt-3 pt-2.5 border-t border-[#1E2E24] flex items-center justify-between">
+                              <span className="text-sm font-bold text-[#E6D19C]">
+                                {course.price_label ||
+                                  `฿${Number(course.price).toLocaleString("th-TH")}`}
+                              </span>
+                              <span className="px-3 py-1 rounded-lg bg-[#4A6F55] text-white text-xs font-bold">
+                                ลงทะเบียนเรียน
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
                 ) : visiblePackages.length === 0 ? (
                   <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-6 text-center space-y-2">
                     <p className="text-sm font-semibold text-[#D6E3DA]">
@@ -1392,6 +2126,8 @@ export default function BookingApp() {
                 </div>
               </div>
             )}
+              </>
+            )}
           </div>
         )}
         </div>
@@ -1505,6 +2241,74 @@ export default function BookingApp() {
           </div>
         );
       })()}
+
+      {/* Course Full Details Popup Modal */}
+      {detailCourseModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDetailCourseModal(null)}
+        >
+          <div
+            className="ornate-frame relative w-full max-w-md bg-[#111713] border border-[#3B5B46] rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#24352B] bg-[#0C120E]">
+              <span className="rounded-lg px-2.5 py-1 text-[10px] font-bold tracking-[0.14em] uppercase bg-[#284231] text-[#D9C28C]">
+                ARMKANGHORA ACADEMY
+              </span>
+              <button
+                type="button"
+                aria-label="ปิดรายละเอียดหลักสูตร"
+                onClick={() => setDetailCourseModal(null)}
+                className="p-1.5 rounded-lg text-[#A7BDB0] hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div>
+                <h3 className="text-base font-bold text-[#F3E9D2]">{detailCourseModal.title}</h3>
+                {detailCourseModal.subtitle && (
+                  <p className="text-xs text-[#8FA899] mt-0.5">{detailCourseModal.subtitle}</p>
+                )}
+              </div>
+              <div className="bg-[#0B0F0D] border border-[#223128] rounded-2xl p-4 space-y-2 text-xs">
+                <div className="font-bold text-[#D9C28C]">รายละเอียดหลักสูตร</div>
+                <p className="text-[#DCE7DF] leading-relaxed whitespace-pre-line">
+                  {detailCourseModal.description}
+                </p>
+                <div className="pt-2 border-t border-[#1E2C23] space-y-1 text-[#9DD1AB] font-semibold">
+                  <div>{detailCourseModal.duration_label}</div>
+                  <div>
+                    เรียนครั้งละ {+(detailCourseModal.minutes_per_session / 60).toFixed(1)} ชั่วโมง (
+                    {detailCourseModal.minutes_per_session} นาที)
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="p-4 bg-[#0C120E] border-t border-[#24352B] flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDetailCourseModal(null)}
+                className="px-4 py-3 rounded-xl bg-[#1D2821] text-[#CFE0D4] text-xs font-semibold"
+              >
+                ปิด
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCourse(detailCourseModal);
+                  setDetailCourseModal(null);
+                  setErrorMsg(null);
+                }}
+                className="flex-1 py-3 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+              >
+                ลงทะเบียนเรียนหลักสูตรนี้
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* QR Lightbox Zoom Modal */}
       {qrZoomOpen && (

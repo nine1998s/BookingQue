@@ -29,16 +29,28 @@ export async function GET(req: NextRequest) {
 
     let query = supabase
       .from("bookings")
-      .select("*, packages(*)")
+      .select("*, packages(*), course_enrollments(*, courses(*))")
       .order("booking_date", { ascending: true })
       .order("start_time", { ascending: true })
-      .limit(200);
+      .limit(300);
 
     if (status && status !== "all") {
       query = query.eq("status", status);
     }
 
-    const { data, error } = await query;
+    let { data, error } = await query;
+    if (error && error.message?.includes("course_enrollments")) {
+      let fallbackQuery = supabase
+        .from("bookings")
+        .select("*, packages(*)")
+        .order("booking_date", { ascending: true })
+        .order("start_time", { ascending: true })
+        .limit(300);
+      if (status && status !== "all") {
+        fallbackQuery = fallbackQuery.eq("status", status);
+      }
+      ({ data, error } = await fallbackQuery);
+    }
     if (error) throw error;
 
     const bookings = (data || []) as BookingRecord[];

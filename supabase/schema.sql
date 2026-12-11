@@ -117,6 +117,61 @@ create trigger trg_bookings_updated_at
   before update on public.bookings
   for each row execute function public.set_updated_at();
 
+-- 5. ตารางหลักสูตรคอร์สเรียนพยากรณ์ (Courses)
+create table if not exists public.courses (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  subtitle text default '',
+  description text not null default '',
+  duration_label text not null default '',
+  total_sessions integer not null default 12 check (total_sessions > 0),
+  total_hours integer not null default 24 check (total_hours > 0),
+  minutes_per_session integer not null default 120 check (minutes_per_session > 0),
+  price numeric(10, 2) not null default 0 check (price >= 0),
+  price_label text not null default '',
+  image_url text default '',
+  is_active boolean not null default true,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+-- 6. ตารางการลงทะเบียนเรียนคอร์ส (Course Enrollments)
+create table if not exists public.course_enrollments (
+  id uuid primary key default gen_random_uuid(),
+  enrollment_code text not null unique,
+  course_id uuid not null references public.courses(id) on delete restrict,
+  customer_name text not null,
+  customer_phone text not null,
+  customer_note text default '',
+  line_user_id text not null,
+  line_display_name text default '',
+  line_picture_url text default '',
+  total_price numeric(10, 2) not null default 0,
+  sessions_total integer not null default 12,
+  sessions_used integer not null default 0,
+  minutes_per_session integer not null default 120,
+  status text not null default 'awaiting_verification'
+    check (status in ('awaiting_verification', 'confirmed', 'completed', 'cancelled')),
+  slip_url text default '',
+  paid_at timestamptz,
+  confirmed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_enrollments_line_user on public.course_enrollments (line_user_id, created_at desc);
+create index if not exists idx_enrollments_status on public.course_enrollments (status, created_at desc);
+
+-- อัปเกรดตาราง bookings ให้รองรับการลงเวลาเรียนของคอร์สด้วย
+alter table public.bookings alter column package_id drop not null;
+alter table public.bookings add column if not exists course_enrollment_id uuid references public.course_enrollments(id) on delete set null;
+alter table public.bookings add column if not exists session_number integer;
+
+drop trigger if exists trg_enrollments_updated_at on public.course_enrollments;
+create trigger trg_enrollments_updated_at
+  before update on public.course_enrollments
+  for each row execute function public.set_updated_at();
+
 -- ============================================================
 -- Row Level Security (RLS)
 -- Backend API จะใช้ Service Role Key (bypass RLS)
@@ -127,6 +182,8 @@ alter table public.business_hours enable row level security;
 alter table public.blocked_dates enable row level security;
 alter table public.blocked_slots enable row level security;
 alter table public.bookings enable row level security;
+alter table public.courses enable row level security;
+alter table public.course_enrollments enable row level security;
 
 -- อนุญาตให้อ่าน packages / business_hours / blocked_dates ได้แบบ public
 drop policy if exists "Public can read active packages" on public.packages;
@@ -149,6 +206,11 @@ create policy "Public can read blocked slots"
   on public.blocked_slots for select
   using (true);
 
+drop policy if exists "Public can read active courses" on public.courses;
+create policy "Public can read active courses"
+  on public.courses for select
+  using (is_active = true);
+
 -- ============================================================
 -- Storage Bucket สำหรับเก็บสลิปโอนเงิน (Private Bucket — ดูผ่าน Signed URL เท่านั้น)
 -- ============================================================
@@ -170,6 +232,53 @@ select * from (values
   ('เปิดไพ่ทาโรต์ ถาม-ตอบเฉพาะเรื่อง (30 นาที)', 'เลือกเปิดไพ่เจาะประเด็นเร่งด่วน ความรัก ความสัมพันธ์ การงาน หรือทางเลือกที่กำลังลังเล', 'tarot', 30, 399.00, true, 5)
 ) as seed(name, description, category, duration_minutes, price, is_active, sort_order)
 where not exists (select 1 from public.packages);
+
+insert into public.courses (title, subtitle, description, duration_label, total_sessions, total_hours, minutes_per_session, price, price_label, image_url, is_active, sort_order)
+select * from (values
+  (
+    'โหราศาสตร์ไทยพื้นฐานสู่การพยากรณ์ (6 เดือน)',
+    'Thai Astrology Foundation',
+    'เรียนรู้โหราศาสตร์ไทยอย่างเป็นระบบ ตั้งแต่จักรราศี ทศเคราะห์ มาตรฐานดาว เรือนภพ ตรียางค์ นวางค์ และกฎเกณฑ์ทางโหราศาสตร์ สู่การวิเคราะห์และออกคำพยากรณ์ด้วยตนเอง',
+    '6 เดือน • 24 ครั้ง • 48 ชั่วโมง • เรียนตัวต่อตัว',
+    24,
+    48,
+    120,
+    5000.00,
+    'เริ่มต้น 5,000 บาท/เดือน',
+    '/images/thai-astro-2.png',
+    true,
+    1
+  ),
+  (
+    'โหราศาสตร์ไทยศึกษาอิสระ',
+    'Personalized Thai Astrology Mentorship',
+    'ออกแบบเส้นทางการเรียนโหราศาสตร์ตามความสนใจและเป้าหมายของคุณ เลือกศึกษาเฉพาะวิชา เจาะลึกศาสตร์ขั้นสูง หรือต่อยอดทักษะการพยากรณ์โดยไม่จำกัดระยะเวลา',
+    'ไม่จำกัดระยะเวลา • 4 ครั้ง/เดือน • 8 ชั่วโมง/เดือน • เรียนตัวต่อตัว',
+    4,
+    8,
+    120,
+    4000.00,
+    '4,000 บาท/เดือน',
+    '/images/thai-astro-3.png',
+    true,
+    2
+  ),
+  (
+    'ไพ่ทาโรต์จากสัญลักษณ์สู่การพยากรณ์ (3 เดือน)',
+    'Tarot Reading and Symbolism',
+    'เรียนรู้ความหมายของไพ่ทั้ง 78 ใบ ผ่านภาษาของสัญลักษณ์ ธาตุ ตัวเลข และโหราศาสตร์ พร้อมฝึกเทคนิคการวางไพ่ การตีความ และการสร้างคำพยากรณ์ในสไตล์ของตนเอง',
+    '3 เดือน • 12 ครั้ง • 24 ชั่วโมง • เรียนตัวต่อตัว',
+    12,
+    24,
+    120,
+    4000.00,
+    'เริ่มต้น 4,000 บาท/เดือน',
+    '/images/tarot-2.jpg',
+    true,
+    3
+  )
+) as seed(title, subtitle, description, duration_label, total_sessions, total_hours, minutes_per_session, price, price_label, image_url, is_active, sort_order)
+where not exists (select 1 from public.courses);
 
 insert into public.business_hours (day_of_week, is_open, open_time, close_time, slot_interval_minutes)
 values

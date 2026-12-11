@@ -3,11 +3,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
+  CalendarDays,
   CalendarOff,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
+  Coffee,
   ExternalLink,
+  GraduationCap,
   History,
   Link2,
   Loader2,
@@ -26,11 +31,13 @@ import {
   BlockedSlot,
   BookingRecord,
   BusinessHour,
+  CourseEnrollmentRecord,
   PackageCategory,
   PackageItem,
 } from "@/lib/types";
+import { minutesToTime, timeToMinutes } from "@/lib/slots";
 
-type AdminTab = "schedule" | "history" | "packages" | "hours" | "blocked";
+type AdminTab = "schedule" | "calendar" | "enrollments" | "history" | "packages" | "hours" | "blocked";
 type ActiveFilter = "all" | "awaiting_verification" | "confirmed" | "pending_payment";
 type HistoryFilter = "all" | "completed" | "cancelled" | "expired";
 type DateQuickFilter = "all" | "today" | "tomorrow" | "custom";
@@ -124,10 +131,23 @@ export default function AdminPage() {
   const [tab, setTab] = useState<AdminTab>("schedule");
 
   const [allBookings, setAllBookings] = useState<BookingRecord[]>([]);
+  const [enrollments, setEnrollments] = useState<CourseEnrollmentRecord[]>([]);
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>("all");
   const [dateQuickFilter, setDateQuickFilter] = useState<DateQuickFilter>("all");
   const [customDate, setCustomDate] = useState<string>(getLocalDateStr(0));
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
+
+  // Monthly Calendar states
+  const [calendarMonth, setCalendarMonth] = useState<Date>(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [calendarPopupDate, setCalendarPopupDate] = useState<string | null>(null);
+
+  // Quick Daily Break Picker states
+  const [breakPickerDate, setBreakPickerDate] = useState<string>(getLocalDateStr(0));
+  const [breakDurationMins, setBreakDurationMins] = useState<number>(60);
+  const [togglingBreakTime, setTogglingBreakTime] = useState<string | null>(null);
 
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [businessHours, setBusinessHours] = useState<BusinessHour[]>([]);
@@ -233,6 +253,75 @@ export default function AdminPage() {
     };
   }, [historyBookings]);
 
+  // Calendar grid cells for selected month
+  const calendarCells = useMemo(() => {
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    const firstDayOfWeek = new Date(year, month, 1).getDay(); // 0=Sun..6=Sat
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+    const cells: Array<{ dateStr: string; dayNum: number } | null> = [];
+    for (let i = 0; i < firstDayOfWeek; i++) {
+      cells.push(null);
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const mStr = String(month + 1).padStart(2, "0");
+      const dStr = String(day).padStart(2, "0");
+      cells.push({ dateStr: `${year}-${mStr}-${dStr}`, dayNum: day });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  // Bookings indexed by date for calendar & popup
+  const bookingsByDate = useMemo(() => {
+    const map = new Map<string, BookingRecord[]>();
+    for (const b of allBookings) {
+      const list = map.get(b.booking_date) || [];
+      list.push(b);
+      map.set(b.booking_date, list);
+    }
+    for (const [k, list] of map.entries()) {
+      map.set(
+        k,
+        list.sort((a, b) => a.start_time.localeCompare(b.start_time))
+      );
+    }
+    return map;
+  }, [allBookings]);
+
+  // Hourly/30-min slot list for Quick Daily Break Picker
+  const breakPickerSlots = useMemo(() => {
+    if (!breakPickerDate) return [];
+    const [y, m, d] = breakPickerDate.split("-").map(Number);
+    const dow = new Date(y, m - 1, d).getDay();
+    const hours = businessHours.find((h) => h.day_of_week === dow);
+    if (hours && !hours.is_open) return [];
+
+    const openMin = hours ? timeToMinutes(hours.open_time) : 10 * 60;
+    const closeMin = hours ? timeToMinutes(hours.close_time) : 21 * 60;
+    const step = breakDurationMins === 30 ? 30 : 60;
+
+    const dayBlocks = blockedSlots.filter((s) => s.blocked_date === breakPickerDate);
+    const result: Array<{
+      startTime: string;
+      endTime: string;
+      blockedRecord: BlockedSlot | undefined;
+    }> = [];
+
+    for (let start = openMin; start + breakDurationMins <= closeMin; start += step) {
+      const end = start + breakDurationMins;
+      const startTime = minutesToTime(start);
+      const endTime = minutesToTime(end);
+      const blockedRecord = dayBlocks.find((bs) => {
+        const bsStart = timeToMinutes(bs.start_time);
+        const bsEnd = timeToMinutes(bs.end_time);
+        return start < bsEnd && end > bsStart;
+      });
+      result.push({ startTime, endTime, blockedRecord });
+    }
+    return result;
+  }, [breakPickerDate, breakDurationMins, businessHours, blockedSlots]);
+
   // Check existing HttpOnly session cookie on mount
   useEffect(() => {
     let active = true;
@@ -259,8 +348,9 @@ export default function AdminPage() {
     setLoading(true);
     setActionError(null);
     try {
-      const [bRes, pRes, hRes, dRes, sRes] = await Promise.all([
+      const [bRes, eRes, pRes, hRes, dRes, sRes] = await Promise.all([
         fetch("/api/admin/bookings?status=all"),
+        fetch("/api/admin/enrollments"),
         fetch("/api/admin/packages"),
         fetch("/api/admin/business-hours"),
         fetch("/api/admin/blocked-dates"),
@@ -269,6 +359,7 @@ export default function AdminPage() {
 
       if (
         bRes.status === 401 ||
+        eRes.status === 401 ||
         pRes.status === 401 ||
         hRes.status === 401 ||
         dRes.status === 401 ||
@@ -279,14 +370,16 @@ export default function AdminPage() {
         return false;
       }
 
-      const [bData, pData, hData, dData, sData] = await Promise.all([
+      const [bData, eData, pData, hData, dData, sData] = await Promise.all([
         bRes.json(),
+        eRes.json(),
         pRes.json(),
         hRes.json(),
         dRes.json(),
         sRes.json(),
       ]);
       setAllBookings(bData.bookings || []);
+      setEnrollments(eData.enrollments || []);
       setPackages(pData.packages || []);
       setBusinessHours(hData.businessHours || []);
       setBlockedDates(dData.blockedDates || []);
@@ -332,10 +425,85 @@ export default function AdminPage() {
     await fetch("/api/admin/auth", { method: "DELETE" });
     setAuthenticated(false);
     setAllBookings([]);
+    setEnrollments([]);
     setPackages([]);
     setBusinessHours([]);
     setBlockedDates([]);
     setBlockedSlots([]);
+  };
+
+  const handleUpdateEnrollment = async (
+    e: CourseEnrollmentRecord,
+    status: "confirmed" | "cancelled"
+  ) => {
+    const label =
+      status === "confirmed"
+        ? `ยืนยันสิทธิ์สมัครเรียน + แจ้ง LINE ให้ ${e.customer_name} เข้าไปลงเวลาเรียน`
+        : `ยกเลิกการสมัครเรียนของ ${e.customer_name}`;
+    if (!window.confirm(`ต้องการ${label} (${e.enrollment_code}) ใช่หรือไม่?`)) return;
+
+    setActionId(e.id);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/admin/enrollments/${e.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) {
+        setActionError("ไม่สามารถอัปเดตสถานะการสมัครเรียนได้");
+        return;
+      }
+      showSuccess(
+        status === "confirmed"
+          ? `ยืนยันสิทธิ์ ${e.enrollment_code} และส่ง LINE แจ้งผู้เรียนแล้ว`
+          : `ยกเลิก ${e.enrollment_code} เรียบร้อยแล้ว`
+      );
+      await fetchAll();
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const handleToggleQuickBreak = async (
+    startTime: string,
+    endTime: string,
+    existingBlock?: BlockedSlot
+  ) => {
+    setTogglingBreakTime(startTime);
+    setActionError(null);
+    try {
+      if (existingBlock) {
+        const res = await fetch(`/api/admin/blocked-slots?id=${existingBlock.id}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          setActionError("ไม่สามารถยกเลิกเวลาพักคิวได้");
+          return;
+        }
+        showSuccess(`เปิดรับคิวเวลา ${startTime} น. กลับมาแล้ว`);
+      } else {
+        const res = await fetch("/api/admin/blocked-slots", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            blocked_date: breakPickerDate,
+            start_time: startTime,
+            end_time: endTime,
+            reason: "พักคิว",
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setActionError(data.message || "ไม่สามารถตั้งเวลาพักคิวได้");
+          return;
+        }
+        showSuccess(`ตั้งพักคิววันที่ ${breakPickerDate} เวลา ${startTime}-${endTime} น. แล้ว`);
+      }
+      await fetchAll();
+    } finally {
+      setTogglingBreakTime(null);
+    }
   };
 
   const handleUpdateBooking = async (
@@ -660,6 +828,16 @@ export default function AdminPage() {
               icon: Calendar,
             },
             {
+              id: "calendar",
+              label: "ปฏิทินรายเดือน",
+              icon: CalendarDays,
+            },
+            {
+              id: "enrollments",
+              label: `สมัครคอร์สเรียน (${enrollments.filter((e) => e.status === "awaiting_verification").length}/${enrollments.length})`,
+              icon: GraduationCap,
+            },
+            {
               id: "history",
               label: `ประวัติคิว (${historyBookings.length})`,
               icon: History,
@@ -668,7 +846,7 @@ export default function AdminPage() {
             { id: "hours", label: "เวลาเปิด–ปิดร้าน", icon: Clock },
             {
               id: "blocked",
-              label: `วันหยุด & ปิดช่วงเวลา (${blockedDates.length + blockedSlots.length})`,
+              label: `วันหยุด & พักคิว (${blockedDates.length + blockedSlots.length})`,
               icon: CalendarOff,
             },
           ].map((t) => {
@@ -819,9 +997,19 @@ export default function AdminPage() {
                                   )}
                                 </div>
                                 <p className="font-bold text-sm text-[#F3F6F4]">
-                                  {b.packages?.name} —{" "}
+                                  {b.packages?.name ||
+                                    (b.course_enrollments?.courses?.title
+                                      ? `คอร์สเรียน: ${b.course_enrollments.courses.title}${
+                                          b.session_number
+                                            ? ` (ครั้งที่ ${b.session_number}/${b.course_enrollments.sessions_total})`
+                                            : ""
+                                        }`
+                                      : "แพ็กเกจดูดวง")}{" "}
+                                  —{" "}
                                   <span className="text-[#D9C28C]">
-                                    ฿{Number(b.total_price).toLocaleString("th-TH")}
+                                    {b.payment_method === "course_enrollment"
+                                      ? "ชำระผ่านคอร์สแล้ว"
+                                      : `฿${Number(b.total_price).toLocaleString("th-TH")}`}
                                   </span>
                                 </p>
                                 <p className="text-xs text-[#9BB2A3]">
@@ -958,6 +1146,262 @@ export default function AdminPage() {
           </div>
         )}
 
+        {/* TAB: MONTHLY DASHBOARD CALENDAR */}
+        {tab === "calendar" && (
+          <div className="space-y-4">
+            <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#F3F6F4] flex items-center gap-2">
+                  <CalendarDays className="w-5 h-5 text-[#D9C28C]" />
+                  <span>
+                    {calendarMonth.toLocaleDateString("th-TH", {
+                      month: "long",
+                      year: "numeric",
+                    })}
+                  </span>
+                </h2>
+                <p className="text-xs text-[#8CA394] mt-0.5">
+                  กดที่วันที่ในปฏิทินเพื่อดูรายละเอียดช่วงเวลาและคิวทั้งหมดของวันนั้น
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalendarMonth(
+                      new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1)
+                    )
+                  }
+                  className="p-2 rounded-xl bg-[#0B0F0D] border border-[#2A3D31] text-[#CFE0D4] hover:border-[#6F9E7B]"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    setCalendarMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#1A2D21] border border-[#3B5B46] text-xs font-bold text-[#D9C28C]"
+                >
+                  เดือนนี้
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalendarMonth(
+                      new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1)
+                    )
+                  }
+                  className="p-2 rounded-xl bg-[#0B0F0D] border border-[#2A3D31] text-[#CFE0D4] hover:border-[#6F9E7B]"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* 7-Column Calendar Grid */}
+            <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-3 sm:p-4">
+              <div className="grid grid-cols-7 gap-1.5 mb-2 text-center">
+                {["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."].map((d) => (
+                  <div key={d} className="text-[11px] font-bold text-[#8CA394] py-1">
+                    {d}
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 gap-1.5">
+                {calendarCells.map((cell, idx) => {
+                  if (!cell) {
+                    return <div key={`empty-${idx}`} className="min-h-[76px] sm:min-h-[92px]" />;
+                  }
+                  const dayBookings = (bookingsByDate.get(cell.dateStr) || []).filter(
+                    (b) => b.status !== "expired" && b.status !== "cancelled"
+                  );
+                  const pendingCount = dayBookings.filter(
+                    (b) => b.status === "awaiting_verification" || b.status === "pending_payment"
+                  ).length;
+                  const confirmedCount = dayBookings.filter((b) => b.status === "confirmed").length;
+                  const completedCount = dayBookings.filter((b) => b.status === "completed").length;
+                  const isBlockedDay = blockedDates.some((d) => d.blocked_date === cell.dateStr);
+                  const dayBreaksCount = blockedSlots.filter(
+                    (s) => s.blocked_date === cell.dateStr
+                  ).length;
+                  const isToday = cell.dateStr === getLocalDateStr(0);
+
+                  return (
+                    <button
+                      key={cell.dateStr}
+                      type="button"
+                      onClick={() => setCalendarPopupDate(cell.dateStr)}
+                      className={`min-h-[76px] sm:min-h-[92px] rounded-xl border p-1.5 sm:p-2 text-left flex flex-col justify-between transition-all hover:border-[#6F9E7B] ${
+                        isToday
+                          ? "bg-[#17281E] border-[#6F9E7B] ring-1 ring-[#6F9E7B]/50"
+                          : isBlockedDay
+                          ? "bg-rose-950/25 border-rose-900/50"
+                          : "bg-[#0B0F0D] border-[#213026]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between w-full">
+                        <span
+                          className={`text-xs font-bold ${
+                            isToday ? "text-[#D9C28C]" : "text-[#E3ECE6]"
+                          }`}
+                        >
+                          {cell.dayNum}
+                        </span>
+                        {dayBookings.length > 0 && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-[#284231] text-[#D9C28C]">
+                            {dayBookings.length}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-0.5 w-full mt-1">
+                        {confirmedCount > 0 && (
+                          <div className="text-[9px] sm:text-[10px] truncate px-1 rounded bg-emerald-950/90 text-emerald-300 font-medium">
+                            ยืนยัน {confirmedCount}
+                          </div>
+                        )}
+                        {pendingCount > 0 && (
+                          <div className="text-[9px] sm:text-[10px] truncate px-1 rounded bg-amber-950/90 text-amber-300 font-medium">
+                            รอตรวจ {pendingCount}
+                          </div>
+                        )}
+                        {completedCount > 0 && (
+                          <div className="text-[9px] sm:text-[10px] truncate px-1 rounded bg-sky-950/90 text-sky-300 font-medium">
+                            เสร็จ {completedCount}
+                          </div>
+                        )}
+                        {isBlockedDay && (
+                          <div className="text-[9px] truncate px-1 rounded bg-rose-950 text-rose-300 font-medium">
+                            วันหยุด
+                          </div>
+                        )}
+                        {!isBlockedDay && dayBreaksCount > 0 && (
+                          <div className="text-[9px] truncate px-1 rounded bg-zinc-800 text-zinc-300">
+                            พัก {dayBreaksCount} ช่วง
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: COURSE ENROLLMENTS */}
+        {tab === "enrollments" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-[#F3F6F4] flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-[#D9C28C]" /> รายการสมัครคอร์สเรียนพยากรณ์
+              </h2>
+              <p className="text-xs text-[#8CA394] mt-0.5">
+                ตรวจสอบสลิปและกดยืนยันสิทธิ์ ระบบจะส่ง LINE แจ้งผู้เรียนให้เข้ามาเลือกวันและเวลาเรียนตามจำนวนครั้งของหลักสูตร
+              </p>
+            </div>
+
+            {enrollments.length === 0 ? (
+              <div className="bg-[#121714] rounded-2xl border border-[#24332A] p-10 text-center text-sm text-[#8CA394]">
+                ยังไม่มีรายการสมัครคอร์สเรียน
+              </div>
+            ) : (
+              <div className="grid gap-3">
+                {enrollments.map((enr) => {
+                  const remaining = Math.max(0, enr.sessions_total - enr.sessions_used);
+                  return (
+                    <div
+                      key={enr.id}
+                      className="bg-[#121714] rounded-2xl border border-[#24332A] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-[#D9C28C]">
+                            {enr.enrollment_code}
+                          </span>
+                          <span
+                            className={`text-[11px] px-2.5 py-0.5 rounded-full border font-semibold ${
+                              enr.status === "confirmed"
+                                ? "bg-emerald-950/80 text-emerald-300 border-emerald-700/60"
+                                : enr.status === "completed"
+                                ? "bg-sky-950/80 text-sky-300 border-sky-700/60"
+                                : enr.status === "cancelled"
+                                ? "bg-rose-950/70 text-rose-300 border-rose-800/60"
+                                : "bg-amber-950/70 text-amber-300 border-amber-700/60"
+                            }`}
+                          >
+                            {enr.status === "confirmed"
+                              ? "ยืนยันสิทธิ์แล้ว"
+                              : enr.status === "completed"
+                              ? "เรียนครบแล้ว"
+                              : enr.status === "cancelled"
+                              ? "ยกเลิกแล้ว"
+                              : "รอตรวจสลิป"}
+                          </span>
+                        </div>
+                        <p className="font-bold text-sm text-[#F3F6F4]">
+                          {enr.courses?.title || "คอร์สเรียนพยากรณ์"} —{" "}
+                          <span className="text-[#D9C28C]">
+                            ฿{Number(enr.total_price).toLocaleString("th-TH")}
+                          </span>
+                        </p>
+                        <p className="text-xs text-[#9BB2A3]">
+                          ผู้เรียน: <strong className="text-white">{enr.customer_name}</strong> ({enr.customer_phone})
+                          {" • "}สิทธิ์เรียน: <strong className="text-[#9DD1AB]">เหลือ {remaining}/{enr.sessions_total} ครั้ง</strong> ({enr.minutes_per_session} นาที/ครั้ง)
+                        </p>
+                        {enr.customer_note && (
+                          <p className="text-xs text-[#8FA697]">หมายเหตุ: {enr.customer_note}</p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {enr.slip_url && (
+                          <a
+                            href={enr.slip_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1A261E] border border-[#314A3A] text-[#CFE4D5] text-xs font-semibold hover:bg-[#233429]"
+                          >
+                            ดูสลิป <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        {enr.status === "awaiting_verification" && (
+                          <button
+                            type="button"
+                            disabled={actionId === enr.id}
+                            onClick={() => handleUpdateEnrollment(enr, "confirmed")}
+                            className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#4A6F55] hover:bg-[#588365] text-white text-xs font-bold"
+                          >
+                            {actionId === enr.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            ยืนยันสิทธิ์เรียน (แจ้ง LINE)
+                          </button>
+                        )}
+                        {enr.status !== "cancelled" && enr.status !== "completed" && (
+                          <button
+                            type="button"
+                            disabled={actionId === enr.id}
+                            onClick={() => handleUpdateEnrollment(enr, "cancelled")}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/50 text-rose-200 text-xs font-semibold"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            ยกเลิก
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* TAB 2: HISTORY (COMPLETED / CANCELLED / EXPIRED SEPARATED BY CATEGORY) */}
         {tab === "history" && (
           <div className="space-y-4">
@@ -1029,9 +1473,19 @@ export default function AdminPage() {
                         <AdminStatusBadge status={b.status} />
                       </div>
                       <p className="font-bold text-sm text-[#F3F6F4]">
-                        {b.packages?.name} —{" "}
+                        {b.packages?.name ||
+                          (b.course_enrollments?.courses?.title
+                            ? `คอร์สเรียน: ${b.course_enrollments.courses.title}${
+                                b.session_number
+                                  ? ` (ครั้งที่ ${b.session_number}/${b.course_enrollments.sessions_total})`
+                                  : ""
+                              }`
+                            : "แพ็กเกจดูดวง")}{" "}
+                        —{" "}
                         <span className="text-[#D9C28C]">
-                          ฿{Number(b.total_price).toLocaleString("th-TH")}
+                          {b.payment_method === "course_enrollment"
+                            ? "ชำระผ่านคอร์สแล้ว"
+                            : `฿${Number(b.total_price).toLocaleString("th-TH")}`}
                         </span>
                       </p>
                       <p className="text-xs text-[#A7BDB0]">
@@ -1290,10 +1744,116 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* TAB 5: BLOCKED DATES & BLOCKED TIME SLOTS */}
+        {/* TAB 5: BLOCKED DATES, QUICK DAILY BREAKS & BLOCKED TIME SLOTS */}
         {tab === "blocked" && (
           <div className="space-y-8">
-            {/* Section 1: ปิดรับคิวเฉพาะช่วงเวลา */}
+            {/* Section 0: เลือกเวลาพักคิวของวันนั้น (Quick 1-click Break Picker) */}
+            <div className="ornate-frame bg-[#121714] rounded-2xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-bold text-base text-[#F3F6F4] flex items-center gap-2">
+                    <Coffee className="w-4 h-4 text-[#D9C28C]" /> เลือกเวลาพักคิวของแต่ละวัน (คลิกเพื่อพัก/เปิดรับ)
+                  </h2>
+                  <p className="text-xs text-[#8CA394] mt-0.5">
+                    เช่น วันนี้พัก 12:00, 15:00, 18:00 แต่พรุ่งนี้พัก 14:00, 17:00 — แตะเลือกเวลาที่ต้องการพักได้ทันที
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-[#8CA394]">พักรอบละ:</span>
+                  {[30, 60].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => setBreakDurationMins(mins)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                        breakDurationMins === mins
+                          ? "bg-[#D9C28C] border-[#D9C28C] text-[#0B0E0C]"
+                          : "bg-[#0B0F0D] border-[#26382D] text-[#9BB2A3]"
+                      }`}
+                    >
+                      {mins} นาที
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Date Selector for Break Picker */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBreakPickerDate(getLocalDateStr(0))}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border ${
+                    breakPickerDate === getLocalDateStr(0)
+                      ? "bg-[#4A6F55] border-[#78A685] text-white"
+                      : "bg-[#0B0F0D] border-[#26382D] text-[#9BB2A3]"
+                  }`}
+                >
+                  วันนี้ ({getLocalDateStr(0)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBreakPickerDate(getLocalDateStr(1))}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border ${
+                    breakPickerDate === getLocalDateStr(1)
+                      ? "bg-[#4A6F55] border-[#78A685] text-white"
+                      : "bg-[#0B0F0D] border-[#26382D] text-[#9BB2A3]"
+                  }`}
+                >
+                  พรุ่งนี้ ({getLocalDateStr(1)})
+                </button>
+                <input
+                  type="date"
+                  value={breakPickerDate}
+                  onChange={(e) => e.target.value && setBreakPickerDate(e.target.value)}
+                  className="rounded-xl bg-[#0B0F0D] border border-[#2A3D31] px-3 py-1.5 text-xs text-white outline-none focus:border-[#6F9E7B]"
+                />
+              </div>
+
+              {blockedSlotsTableMissing ? (
+                <div className="bg-amber-950/60 border border-amber-700/60 text-amber-200 rounded-2xl p-3.5 text-xs">
+                  ยังไม่ได้สร้างตาราง <code className="font-mono">blocked_slots</code> ใน Supabase กรุณารันคำสั่ง SQL สร้างตารางก่อน
+                </div>
+              ) : breakPickerSlots.length === 0 ? (
+                <div className="bg-[#0B0F0D] rounded-xl border border-[#223128] p-6 text-center text-xs text-[#8CA394]">
+                  วันนี้ปิดทำการตามเวลาเปิด–ปิดร้านรายสัปดาห์
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                  {breakPickerSlots.map((slot) => {
+                    const isBreak = Boolean(slot.blockedRecord);
+                    const isBusy = togglingBreakTime === slot.startTime;
+                    return (
+                      <button
+                        key={slot.startTime}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          handleToggleQuickBreak(
+                            slot.startTime,
+                            slot.endTime,
+                            slot.blockedRecord
+                          )
+                        }
+                        className={`py-2.5 px-2 rounded-xl border text-center transition-all ${
+                          isBreak
+                            ? "bg-amber-950/70 border-amber-600/80 text-amber-200 shadow-sm"
+                            : "bg-[#0B0F0D] border-[#26382D] text-[#DCE7DF] hover:border-[#6F9E7B]"
+                        }`}
+                      >
+                        <div className="text-xs font-bold font-mono">{slot.startTime} น.</div>
+                        <div className="text-[10px] mt-0.5">
+                          {isBusy ? "..." : isBreak ? "พักคิว (คลิกเปิด)" : `ถึง ${slot.endTime}`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <hr className="border-[#1E2B23]" />
+
+            {/* Section 1: ปิดรับคิวเฉพาะช่วงเวลา (กำหนดช่วงเอง) */}
             <div className="space-y-4">
               <div>
                 <h2 className="font-bold text-base text-[#F3F6F4] flex items-center gap-2">
@@ -1466,6 +2026,167 @@ export default function AdminPage() {
           </div>
         )}
       </div>
+
+      {/* MONTHLY CALENDAR DAY DETAIL POPUP MODAL */}
+      {calendarPopupDate && (() => {
+        const dayBookings = (bookingsByDate.get(calendarPopupDate) || []).filter(
+          (b) => b.status !== "expired"
+        );
+        const dayBreaks = blockedSlots.filter((s) => s.blocked_date === calendarPopupDate);
+        const blockedDayInfo = blockedDates.find((d) => d.blocked_date === calendarPopupDate);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setCalendarPopupDate(null)}
+          >
+            <div
+              className="ornate-frame w-full max-w-xl bg-[#111713] border border-[#3B5B46] rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[85vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-5 py-4 border-b border-[#24352B] bg-[#0C120E]">
+                <div>
+                  <h3 className="text-sm font-bold text-[#D9C28C]">
+                    {formatThaiDateHeading(calendarPopupDate)}
+                  </h3>
+                  <p className="text-[11px] text-[#8CA394] mt-0.5">
+                    ทั้งหมด {dayBookings.length} คิว • พักคิว {dayBreaks.length} ช่วง
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBreakPickerDate(calendarPopupDate);
+                      setCalendarPopupDate(null);
+                      setTab("blocked");
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#1D2E23] border border-[#385844] text-[#D9C28C] text-[11px] font-bold hover:bg-[#273E2F]"
+                  >
+                    + ตั้งเวลาพักคิววันนี้
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="ปิดหน้าต่าง"
+                    onClick={() => setCalendarPopupDate(null)}
+                    className="p-1.5 rounded-lg text-[#A7BDB0] hover:bg-white/10"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-3">
+                {blockedDayInfo && (
+                  <div className="bg-rose-950/60 border border-rose-800/60 rounded-xl p-3 text-xs text-rose-200 font-semibold">
+                    วันหยุดร้าน: {blockedDayInfo.reason}
+                  </div>
+                )}
+
+                {dayBreaks.length > 0 && (
+                  <div className="bg-amber-950/40 border border-amber-700/50 rounded-xl p-3 space-y-1">
+                    <div className="text-[11px] font-bold text-amber-300">
+                      ช่วงเวลาที่พักคิว / ปิดรับคิว:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {dayBreaks.map((br) => (
+                        <span
+                          key={br.id}
+                          className="text-[11px] px-2 py-0.5 rounded-md bg-black/40 border border-amber-700/40 text-amber-200 font-mono"
+                        >
+                          {br.start_time.slice(0, 5)} - {br.end_time.slice(0, 5)} น. ({br.reason})
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {dayBookings.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#8CA394]">
+                    ยังไม่มีรายการจองคิวในวันนี้
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {dayBookings.map((b) => (
+                      <div
+                        key={b.id}
+                        className="bg-[#0B0F0D] border border-[#24332A] rounded-2xl p-3.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#9DD1AB] bg-[#16241B] px-2 py-0.5 rounded-md">
+                              {b.start_time.slice(0, 5)} - {b.end_time.slice(0, 5)} น.
+                            </span>
+                            <span className="font-mono text-[11px] text-[#D9C28C]">
+                              {b.booking_code}
+                            </span>
+                          </div>
+                          <AdminStatusBadge status={b.status} />
+                        </div>
+                        <div className="text-xs font-bold text-[#F3F6F4]">
+                          {b.packages?.name ||
+                            (b.course_enrollments?.courses?.title
+                              ? `คอร์สเรียน: ${b.course_enrollments.courses.title}${
+                                  b.session_number
+                                    ? ` (ครั้งที่ ${b.session_number}/${b.course_enrollments.sessions_total})`
+                                    : ""
+                                }`
+                              : "แพ็กเกจดูดวง")}
+                        </div>
+                        <div className="text-xs text-[#9BB2A3]">
+                          ผู้จอง: <strong className="text-white">{b.customer_name}</strong> ({b.customer_phone})
+                        </div>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {b.slip_url && (
+                            <a
+                              href={b.slip_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2.5 py-1 rounded-lg bg-[#1A261E] text-[#CFE4D5] text-[11px] font-semibold"
+                            >
+                              ดูสลิป
+                            </a>
+                          )}
+                          {b.meeting_url && (
+                            <a
+                              href={b.meeting_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2.5 py-1 rounded-lg bg-[#203829] text-[#D9F0E0] text-[11px] font-semibold"
+                            >
+                              เข้าห้อง Meet
+                            </a>
+                          )}
+                          {b.status === "awaiting_verification" && (
+                            <button
+                              type="button"
+                              disabled={actionId === b.id}
+                              onClick={() => handleUpdateBooking(b, "confirmed")}
+                              className="px-2.5 py-1 rounded-lg bg-[#4A6F55] text-white text-[11px] font-bold"
+                            >
+                              ยืนยันคิว
+                            </button>
+                          )}
+                          {b.status === "confirmed" && (
+                            <button
+                              type="button"
+                              disabled={actionId === b.id}
+                              onClick={() => handleUpdateBooking(b, "completed")}
+                              className="px-2.5 py-1 rounded-lg bg-sky-700 text-white text-[11px] font-bold"
+                            >
+                              จบคิว (Completed)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

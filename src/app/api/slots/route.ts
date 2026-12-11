@@ -23,6 +23,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const dateStr = searchParams.get("date");
   const packageId = searchParams.get("packageId");
+  const rawDuration = Number(searchParams.get("durationMinutes") || "0");
 
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
     return NextResponse.json(
@@ -91,9 +92,11 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 4. Determine package duration
+    // 4. Determine package or course session duration
     let durationMinutes = hours.slot_interval_minutes || 60;
-    if (packageId) {
+    if (Number.isFinite(rawDuration) && rawDuration >= 15 && rawDuration <= 480) {
+      durationMinutes = Math.round(rawDuration);
+    } else if (packageId) {
       const { data: pkg } = await supabase
         .from("packages")
         .select("duration_minutes")
